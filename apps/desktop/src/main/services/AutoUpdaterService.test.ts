@@ -137,7 +137,6 @@ describe("AutoUpdaterService", () => {
       expect(fakeAutoUpdater.allowPrerelease).toBe(true);
       preService.cleanup();
     });
-
   });
 
   describe("start", () => {
