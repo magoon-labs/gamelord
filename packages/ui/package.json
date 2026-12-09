@@ -14,7 +14,7 @@
     "test:stories": "vitest run --project storybook",
     "test:unit": "vitest run --project unit",
     "test:watch": "vitest",
-    "storybook": "^11.0.2",
+    "storybook": "storybook dev -p 6006",
     "build-storybook": "storybook build"
   },
   "dependencies": {
@@ -52,7 +52,7 @@
     "playwright": "^1.65.2",
     "postcss": "^8.5.34",
     "prop-types": "^15.8.1",
-    "storybook": "^11.0.2",
+    "storybook": "storybook dev -p 6006",
     "tailwindcss": "^4.3.5",
     "typescript": "~5.9.3",
     "vitest": "^5.1.2"
