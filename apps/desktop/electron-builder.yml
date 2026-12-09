@@ -20,6 +20,11 @@ extraResources:
 
 afterPack: build/afterPack.js
 
+toolsets:
+  # Static AppImage runtime: runs without libfuse2, which many current
+  # distros (Arch, Fedora, Ubuntu 24.04+) no longer install by default.
+  appimage: "1.0.3"
+
 publish:
   provider: github
   owner: magoon-labs
@@ -57,7 +62,65 @@ win:
     - zip
 
 linux:
+  # The npm package name (@gamelord/desktop) isn't a valid binary name.
+  executableName: gamelord
+  icon: build/icon.png
+  category: Game
+  synopsis: Emulation frontend for retro games
+  description: A native libretro emulation frontend with a polished library and game window.
+  maintainer: Ryan Magoon <mr.magoon5@gmail.com>
+  vendor: Magoon Labs
+  desktop:
+    entry:
+      StartupWMClass: gamelord
+  artifactName: ${productName}-${version}-${arch}.${ext}
   target:
+    - AppImage
     - deb
     - rpm
-    - AppImage
+    - pacman
+
+# Without packageName, fpm targets fall back to the scoped npm name.
+# Each depends list is electron-builder's default plus ALSA, which the
+# native addon links against.
+deb:
+  packageName: gamelord
+  depends:
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1
+    - libsecret-1-0
+    # Ubuntu 24.04+ renamed it for the 64-bit time_t transition.
+    - libasound2 | libasound2t64
+rpm:
+  packageName: gamelord
+  depends:
+    - gtk3
+    - libnotify
+    - nss
+    - libXScrnSaver
+    - (libXtst or libXtst6)
+    - xdg-utils
+    - at-spi2-core
+    - (libuuid or libuuid1)
+    - alsa-lib
+pacman:
+  packageName: gamelord
+  # The default list names packages Arch has since dropped (http-parser,
+  # libappindicator-gtk3), which makes `pacman -U` refuse to install.
+  depends:
+    - gtk3
+    - nss
+    - alsa-lib
+    - libxss
+    - libxtst
+    - libnotify
+    - libsecret
+    - at-spi2-core
+    - util-linux-libs
+    - xdg-utils

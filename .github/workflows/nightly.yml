@@ -204,9 +204,65 @@ jobs:
             apps/desktop/dist/*.zip
             apps/desktop/dist/latest.yml
 
+  build-linux:
+    name: Build Linux Packages (Nightly)
+    needs: check-changes
+    if: needs.check-changes.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # libasound2-dev links the native addon; rpm and libarchive-tools
+      # (bsdtar) are what fpm needs for the rpm and pacman targets.
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev rpm libarchive-tools
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build native addon
+        working-directory: apps/desktop/native
+        run: npx node-gyp rebuild
+
+      - name: Build app
+        working-directory: apps/desktop
+        run: npx electron-vite build
+        env:
+          SCREENSCRAPER_DEV_ID: ${{ secrets.SCREENSCRAPER_DEV_ID }}
+          SCREENSCRAPER_DEV_PASSWORD: ${{ secrets.SCREENSCRAPER_DEV_PASSWORD }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN || '' }}
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG || '' }}
+          SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT || '' }}
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN || '' }}
+
+      - name: Package
+        working-directory: apps/desktop
+        run: node ../../tools/packaging/node_modules/electron-builder/cli.js --linux --publish never
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-linux
+          path: |
+            apps/desktop/dist/*.AppImage
+            apps/desktop/dist/*.deb
+            apps/desktop/dist/*.rpm
+            apps/desktop/dist/*.pacman
+            apps/desktop/dist/latest-linux.yml
+
   publish-nightly:
     name: Create nightly release
-    needs: [check-changes, build-mac, build-windows]
+    needs: [check-changes, build-mac, build-windows, build-linux]
     if: needs.check-changes.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -222,6 +278,12 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: dist-windows
+          path: dist/
+
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: dist-linux
           path: dist/
 
       - name: Create nightly release

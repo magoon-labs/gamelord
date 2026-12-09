@@ -180,25 +180,41 @@ jobs:
       - run: echo "No code changes detected — skipping"
 
   native-addon:
-    name: Native Addon Build (macos-latest)
+    name: Native Addon Build (${{ matrix.os }})
     needs: changes
     if: needs.changes.outputs.native == 'true'
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Lint and test jobs already save the Linux dependency cache.
+          - os: macos-latest
+            save-cache: "true"
+          - os: ubuntu-latest
+            save-cache: "false"
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
 
+      - name: Install ALSA headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev
+
       - uses: ./.github/actions/setup
         with:
-          save-cache: "true"
+          save-cache: ${{ matrix.save-cache }}
 
       - name: Build native addon
         working-directory: apps/desktop/native
         run: npx node-gyp rebuild
 
   native-addon-skip:
-    name: Native Addon Build (macos-latest)
+    name: Native Addon Build (${{ matrix.os }})
     needs: changes
     if: needs.changes.outputs.native != 'true'
+    strategy:
+      matrix:
+        os: [macos-latest, ubuntu-latest]
     runs-on: ubuntu-latest
     steps:
       - run: echo "No native addon changes detected — skipping"
