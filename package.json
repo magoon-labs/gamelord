@@ -29,7 +29,7 @@
     "build-storybook": "turbo build-storybook"
   },
   "devDependencies": {
-    "@nkzw/eslint-plugin": "^2.0.0",
+    "@nkzw/eslint-plugin": "^3.0.0",
     "@nkzw/oxlint-config": "^2.0.1",
     "@typescript-eslint/eslint-plugin": "^8.74.0",
     "@typescript/native-preview": "7.0.0-dev.20260707.2",
