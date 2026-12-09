@@ -37,9 +37,9 @@
     "eslint-plugin-perfectionist": "^5.14.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-unused-imports": "^4.4.1",
-    "oxfmt": "^0.80.0",
-    "oxlint": "^1.95.0",
-    "turbo": "^2.11.13",
+    "oxfmt": "^0.81.0",
+    "oxlint": "^1.96.0",
+    "turbo": "^2.11.14",
     "typescript": "5.9.3"
   },
   "packageManager": "pnpm@10.15.0",
