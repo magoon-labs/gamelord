@@ -14,7 +14,7 @@
     "test:stories": "vitest run --project storybook",
     "test:unit": "vitest run --project unit",
     "test:watch": "vitest",
-    "storybook": "storybook dev -p 6006",
+    "storybook": "^11.0.2",
     "build-storybook": "storybook build"
   },
   "dependencies": {
@@ -32,10 +32,10 @@
     "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {
-    "@storybook/addon-docs": "^10.6.9",
-    "@storybook/addon-onboarding": "^10.6.9",
-    "@storybook/addon-vitest": "^10.6.9",
-    "@storybook/react-vite": "^10.6.9",
+    "@storybook/addon-docs": "^11.0.2",
+    "@storybook/addon-onboarding": "^11.0.2",
+    "@storybook/addon-vitest": "^11.0.2",
+    "@storybook/react-vite": "^11.0.2",
     "@tailwindcss/postcss": "^4.3.5",
     "@tailwindcss/vite": "^4.3.5",
     "@testing-library/jest-dom": "^7.0.1",
@@ -52,7 +52,7 @@
     "playwright": "^1.65.2",
     "postcss": "^8.5.34",
     "prop-types": "^15.8.1",
-    "storybook": "^10.6.9",
+    "storybook": "^11.0.2",
     "tailwindcss": "^4.3.5",
     "typescript": "~5.9.3",
     "vitest": "^5.1.2"
