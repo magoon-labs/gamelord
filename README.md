@@ -13,7 +13,7 @@
   <a href="https://github.com/magoon-labs/gamelord/releases"><img src="https://img.shields.io/badge/releases-all-blue" alt="Releases" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License" /></a>
   <a href="https://github.com/magoon-labs/gamelord/commits/main"><img src="https://img.shields.io/github/last-commit/magoon-labs/gamelord/main" alt="Last Commit" /></a>
-  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-lightgrey?logo=electron" alt="Platform" />
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey?logo=electron" alt="Platform" />
 </p>
 
 <p align="center">
@@ -60,7 +60,7 @@ Prebuilt builds publish every night from `main` as [nightly pre-releases](https:
 |----------|------------------|
 | macOS (Apple Silicon) | Signed and notarized `.dmg` |
 | Windows | `Setup .exe` installer. It's unsigned, so SmartScreen will warn on first launch ([#204](https://github.com/magoon-labs/gamelord/issues/204)) |
-| Linux | Not built yet ([#206](https://github.com/magoon-labs/gamelord/issues/206)) |
+| Linux (x86_64) | `.AppImage` (runs without FUSE 2), `.deb`, `.rpm`, and `.pacman` (Arch: `sudo pacman -U GameLord-*.pacman`) |
 
 Stable releases will appear on the [Releases page](https://github.com/magoon-labs/gamelord/releases) once the alpha ships.
 
@@ -72,6 +72,7 @@ Stable releases will appear on the [Releases page](https://github.com/magoon-lab
 - pnpm 9+
 - **macOS:** Xcode Command Line Tools (for the native addon)
 - **Windows:** Visual Studio Build Tools with the C++ workload
+- **Linux:** a C++ toolchain, `make`, `python3`, and ALSA headers (`build-essential libasound2-dev` on Debian/Ubuntu, `base-devel alsa-lib` on Arch)
 
 ### Setup
 
