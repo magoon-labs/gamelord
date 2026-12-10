@@ -19,7 +19,7 @@ vi.mock("electron", () => ({
 
 vi.mock("fs");
 vi.mock("path", async () => {
-  const actual = await vi.importActual<typeof import("path")>("path");
+  const actual = await vi.importActual<typeof import("node:path")>("path");
   return { ...actual, default: actual };
 });
 

@@ -631,9 +631,9 @@ export class LibraryService extends EventEmitter {
     }
 
     // Stat all files in parallel for mtime
-    const fileEntries: Array<{ entry: import("fs").Dirent; fullPath: string }> = [];
+    const fileEntries: Array<{ entry: import("node:fs").Dirent; fullPath: string }> = [];
     const dirEntries: Array<{
-      entry: import("fs").Dirent;
+      entry: import("node:fs").Dirent;
       fullPath: string;
       resolvedSystemId: string | undefined;
     }> = [];
