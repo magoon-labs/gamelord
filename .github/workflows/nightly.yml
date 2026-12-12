@@ -173,8 +173,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - name: Build native addon
-        working-directory: apps/desktop/native
-        run: npx node-gyp rebuild
+        working-directory: apps/desktop
+        # npx intermittently resolves pnpm's node-gyp shim to a wrong path on
+        # Windows (#620), so build through pnpm's script runner instead.
+        run: pnpm run build:native
 
       - name: Build app
         working-directory: apps/desktop
