@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "GameLord desktop application",
+  "homepage": "https://github.com/magoon-labs/gamelord",
   "main": "./out/main/index.mjs",
   "scripts": {
     "build:native": "cd native && node-gyp rebuild",
