@@ -26,7 +26,6 @@ export * from "./components/ArtworkSyncErrorDialog";
 export * from "./components/SystemDisambiguationDialog";
 export * from "./components/TVStatic";
 export * from "./components/PlatformIcon";
-export * from "./components/WebGLRenderer";
 export { WebGLRenderer, SHADER_PRESETS, SHADER_LABELS } from "./webgl/WebGLRenderer";
 export type { WebGLRendererOptions } from "./webgl/WebGLRenderer";
 export { detectHdrCapabilities, isHdrCapable } from "./webgl/hdrCapabilities";
