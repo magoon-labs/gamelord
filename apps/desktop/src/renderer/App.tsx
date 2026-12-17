@@ -8,7 +8,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
   Button,
-  WebGLRendererComponent,
   UpdateNotification,
   Game as UiGame,
   cn,
@@ -17,20 +16,8 @@ import {
   type UpdateStatus,
   type UpdateProgress,
 } from "@gamelord/ui";
-import { useWebGLRenderer } from "./hooks/useWebGLRenderer";
 import { useSfx } from "./hooks/useSfx";
-import {
-  AlertTriangle,
-  Monitor,
-  Tv,
-  Cpu,
-  Heart,
-  ImageDown,
-  Settings,
-  SunMoon,
-  Moon,
-  Sun,
-} from "lucide-react";
+import { AlertTriangle, Cpu, Heart, ImageDown, Settings, SunMoon, Moon, Sun } from "lucide-react";
 import { DevAgentation } from "./components/DevAgentation";
 import { DevBranchBadge } from "./components/DevBranchBadge";
 import { LibraryView } from "./components/LibraryView";
@@ -65,23 +52,8 @@ interface CoreSelectDialogState {
   fromDropdown: boolean;
 }
 
-/**
- * View state machine for crossfade transitions between library and game views.
- * - `library`   — Only the library is rendered.
- * - `to-game`   — Both views rendered; library fading out, game fading in.
- * - `game`      — Only the game view is rendered.
- * - `to-library` — Both views rendered; game fading out, library fading in.
- */
-type ViewState = "library" | "to-game" | "game" | "to-library";
-
-/** Duration of the crossfade transition in milliseconds. */
-const VIEW_TRANSITION_MS = 300;
-
 function App() {
   const api = (window as unknown as { gamelord: GamelordAPI }).gamelord;
-  const [viewState, setViewState] = useState<ViewState>("library");
-  const viewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const { currentShader, handleRendererReady, changeShader } = useWebGLRenderer();
   const { play: playSfx } = useSfx();
   const playSfxRef = useRef(playSfx);
   playSfxRef.current = playSfx;
@@ -526,22 +498,6 @@ function App() {
     [api],
   );
 
-  const handleStop = async () => {
-    try {
-      await api.emulator.stop();
-      if (viewTimerRef.current) {
-        clearTimeout(viewTimerRef.current);
-      }
-      setViewState("to-library");
-      viewTimerRef.current = setTimeout(() => {
-        setViewState("library");
-        viewTimerRef.current = null;
-      }, VIEW_TRANSITION_MS);
-    } catch (error) {
-      console.error("Error stopping emulator:", error);
-    }
-  };
-
   // Theme actions for the command palette
   const themeActions = useMemo<Array<CommandAction>>(
     () => [
@@ -573,128 +529,71 @@ function App() {
     [setTheme],
   );
 
-  const showLibrary =
-    viewState === "library" || viewState === "to-game" || viewState === "to-library";
-  const showGame = viewState === "game" || viewState === "to-game" || viewState === "to-library";
-
-  const libraryOpacity =
-    viewState === "to-game" ? 0 : viewState === "to-library" ? 1 : viewState === "library" ? 1 : 0;
-  const gameOpacity =
-    viewState === "to-game" ? 1 : viewState === "to-library" ? 0 : viewState === "game" ? 1 : 0;
-
   return (
     <div className="relative min-h-screen bg-background">
-      {/* Library view layer */}
-      {showLibrary && (
+      {/* pointer-events-auto keeps the library interactive while a menu is open,
+          when Radix sets pointer-events: none on the body. */}
+      <div className="pointer-events-auto absolute inset-0 flex flex-col">
         <div
-          className="absolute inset-0 flex flex-col"
-          style={{
-            opacity: libraryOpacity,
-            transition: `opacity ${VIEW_TRANSITION_MS}ms ease`,
-            pointerEvents: viewState === "library" ? "auto" : "none",
-          }}
+          className={`drag-region h-10 border-b flex items-center justify-end gap-2 px-4 ${api.platform === "darwin" ? "titlebar-inset" : "pr-36"}`}
         >
-          <div
-            className={`drag-region h-10 border-b flex items-center justify-end gap-2 px-4 ${api.platform === "darwin" ? "titlebar-inset" : "pr-36"}`}
+          <DevBranchBadge />
+          <Button
+            variant="ghost"
+            size="icon"
+            className="no-drag h-7 w-7"
+            onClick={() => {
+              playSfx("dialogOpen");
+              setSettingsOpen(true);
+            }}
+            aria-label="Settings"
           >
-            <DevBranchBadge />
-            <Button
-              variant="ghost"
-              size="icon"
-              className="no-drag h-7 w-7"
-              onClick={() => {
-                playSfx("dialogOpen");
-                setSettingsOpen(true);
-              }}
-              aria-label="Settings"
-            >
-              <Settings className="h-4 w-4" />
-            </Button>
-          </div>
-          <UpdateNotification
-            status={updateStatus}
-            version={updateVersion}
-            progress={updateProgress}
-            error={updateError}
-            onRestart={() => api.updates.quitAndInstall()}
-            onDismiss={() => setUpdateStatus("idle")}
-          />
-          <div className="flex-1 overflow-hidden">
-            <LibraryView
-              onPlayGame={handlePlayGame}
-              getMenuItems={getMenuItems}
-              launchingGameId={launchingGameId}
-              commandPaletteActions={themeActions}
-            />
-          </div>
-
-          {/* Resume game dialog */}
-          <ResumeGameDialog
-            open={resumeDialog.open}
-            gameTitle={resumeDialog.gameTitle}
-            onResume={(remember) => handleResumeDialogResponse("resume", remember)}
-            onStartFresh={(remember) => handleResumeDialogResponse("start-fresh", remember)}
-            onCancel={() => handleResumeDialogResponse("cancel", false)}
-          />
-
-          {/* Core selection dialog */}
-          <CoreSelectDialog
-            open={coreSelectDialog.open}
-            systemName={coreSelectDialog.systemName}
-            cores={coreSelectDialog.cores}
-            onSelect={handleCoreSelect}
-            onCancel={handleCoreSelectCancel}
-            suppressOverlayAnimation={coreSelectDialog.fromDropdown}
-          />
-
-          {/* System disambiguation dialog */}
-          <SystemDisambiguationDialog
-            open={disambiguationDialog.open}
-            files={disambiguationDialog.files}
-            onResolve={handleDisambiguationResolve}
+            <Settings className="h-4 w-4" />
+          </Button>
+        </div>
+        <UpdateNotification
+          status={updateStatus}
+          version={updateVersion}
+          progress={updateProgress}
+          error={updateError}
+          onRestart={() => api.updates.quitAndInstall()}
+          onDismiss={() => setUpdateStatus("idle")}
+        />
+        <div className="flex-1 overflow-hidden">
+          <LibraryView
+            onPlayGame={handlePlayGame}
+            getMenuItems={getMenuItems}
+            launchingGameId={launchingGameId}
+            commandPaletteActions={themeActions}
           />
         </div>
-      )}
 
-      {/* Game view layer */}
-      {showGame && (
-        <div
-          className="absolute inset-0 flex flex-col"
-          style={{
-            opacity: gameOpacity,
-            transition: `opacity ${VIEW_TRANSITION_MS}ms ease`,
-            pointerEvents: viewState === "game" ? "auto" : "none",
-          }}
-        >
-          <div className="flex items-center justify-between p-4 border-b drag-region titlebar-inset">
-            <h1 className="text-2xl font-bold">GameLord</h1>
-            <div className="flex gap-2 no-drag">
-              <Button
-                variant={currentShader === "default" ? "default" : "outline"}
-                size="sm"
-                onClick={() => changeShader("default")}
-              >
-                <Monitor className="h-4 w-4 mr-2" />
-                Default
-              </Button>
-              <Button
-                variant={currentShader === "crt" ? "default" : "outline"}
-                size="sm"
-                onClick={() => changeShader("crt")}
-              >
-                <Tv className="h-4 w-4 mr-2" />
-                CRT
-              </Button>
-              <Button variant="destructive" size="sm" onClick={handleStop}>
-                Stop
-              </Button>
-            </div>
-          </div>
-          <div className="flex-1 overflow-hidden">
-            <WebGLRendererComponent className="h-full" onReady={handleRendererReady} />
-          </div>
-        </div>
-      )}
+        {/* Resume game dialog */}
+        <ResumeGameDialog
+          open={resumeDialog.open}
+          gameTitle={resumeDialog.gameTitle}
+          onResume={(remember) => handleResumeDialogResponse("resume", remember)}
+          onStartFresh={(remember) => handleResumeDialogResponse("start-fresh", remember)}
+          onCancel={() => handleResumeDialogResponse("cancel", false)}
+        />
+
+        {/* Core selection dialog */}
+        <CoreSelectDialog
+          open={coreSelectDialog.open}
+          systemName={coreSelectDialog.systemName}
+          cores={coreSelectDialog.cores}
+          onSelect={handleCoreSelect}
+          onCancel={handleCoreSelectCancel}
+          suppressOverlayAnimation={coreSelectDialog.fromDropdown}
+        />
+
+        {/* System disambiguation dialog */}
+        <SystemDisambiguationDialog
+          open={disambiguationDialog.open}
+          files={disambiguationDialog.files}
+          onResolve={handleDisambiguationResolve}
+        />
+      </div>
 
       {/* Launch error dialog */}
       <AlertDialog open={launchError !== null}>

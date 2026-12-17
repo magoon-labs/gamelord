@@ -29,7 +29,7 @@ export class LibretroNativeCore extends EmulatorCore {
   private readonly _saveDir: string;
   private readonly _biosDir: string;
 
-  constructor(private readonly coresBasePath: string) {
+  constructor(coresBasePath: string) {
     super("LibretroNative", coresBasePath);
     this._saveStatesDir = path.join(app.getPath("userData"), "savestates");
     this._sramDir = path.join(app.getPath("userData"), "saves");
