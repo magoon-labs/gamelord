@@ -12,6 +12,7 @@ import { MoreVertical, Heart, Disc2 } from "lucide-react";
 import { TVStatic } from "./TVStatic";
 import { useArtworkSyncPhase, type ArtworkSyncStore } from "../hooks/useArtworkSyncStore";
 import { useEdgeAwareHover } from "../hooks/useEdgeAwareHover";
+import { PlatformIcon } from "./PlatformIcon";
 
 export interface Game {
   coverArt?: string;
@@ -264,6 +265,12 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
               </div>
             )}
 
+            <div className="absolute bottom-2 right-2 pointer-events-none z-10 animate-card-enter">
+              <span className="inline-flex items-center gap-1 rounded-full bg-black/60 px-1.5 py-1  text-[10px] font-semibold text-white/90 leading-none">
+                <PlatformIcon className="h-4 w-4" platform={game.platform} />
+              </span>
+            </div>
+
             {/* Game title over static — visible during fallback, sync, not-found,
               and done (until cross-fade covers it). Fades out with the static wrapper. */}
             {(isFallback ||
@@ -272,7 +279,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
               (isDone && !crossFadeReady)) && (
               <div
                 className={cn(
-                  "absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent px-3 pb-3 pt-8 pointer-events-none transition-opacity duration-500 ease-out",
+                  "absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent pl-3 pr-10 pb-3 pt-8 pointer-events-none transition-opacity duration-500 ease-out",
                   crossFadeReady && "opacity-0",
                 )}
               >
