@@ -77,6 +77,11 @@ export const LibraryView: React.FC<{
   const [artworkSyncStore] = useState(() => new ArtworkSyncStore());
   const [syncCounter, setSyncCounter] = useState<{ current: number; total: number } | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  /**
+   * Scroll offset per system tab, in memory for this session. Owned here rather
+   * than by GameLibrary, which unmounts while an empty tab is shown.
+   */
+  const [tabScrollPositions] = useState(() => new Map<string, number>());
   const phaseCleanupTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   /** Track sync results for the notification summary. */
   const syncResults = useRef<{
@@ -946,6 +951,8 @@ export const LibraryView: React.FC<{
             artworkSyncStore={artworkSyncStore}
             launchingGameId={launchingGameId}
             scrollContainerRef={scrollContainerRef}
+            scrollKey={selectedSystem ?? "all"}
+            scrollPositions={tabScrollPositions}
             onReady={handleGridReady}
             isRevealing={isRevealing}
           />

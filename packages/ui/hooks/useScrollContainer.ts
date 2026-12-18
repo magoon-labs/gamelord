@@ -1,8 +1,17 @@
-import { useState, useEffect, type RefObject } from "react";
+import { useState, useEffect, useCallback, type RefObject } from "react";
 
 export interface ScrollContainerState {
   scrollTop: number;
   viewportHeight: number;
+}
+
+export interface ScrollContainerResult extends ScrollContainerState {
+  /**
+   * Reads the container's scrollTop right away instead of waiting for the next
+   * scroll event's animation frame. Call it after setting scrollTop in a layout
+   * effect so a virtualized grid renders the right rows before paint.
+   */
+  syncScrollTop: () => void;
 }
 
 /**
@@ -11,11 +20,20 @@ export interface ScrollContainerState {
  */
 export function useScrollContainer(
   scrollRef: RefObject<HTMLElement | null> | undefined,
-): ScrollContainerState {
+): ScrollContainerResult {
   const [state, setState] = useState<ScrollContainerState>({
     scrollTop: 0,
     viewportHeight: 0,
   });
+
+  const syncScrollTop = useCallback(() => {
+    const element = scrollRef?.current;
+    if (!element) {
+      return;
+    }
+    const { scrollTop } = element;
+    setState((prev) => (prev.scrollTop === scrollTop ? prev : { ...prev, scrollTop }));
+  }, [scrollRef]);
 
   useEffect(() => {
     const element = scrollRef?.current;
@@ -54,5 +72,5 @@ export function useScrollContainer(
     };
   }, [scrollRef]);
 
-  return state;
+  return { ...state, syncScrollTop };
 }

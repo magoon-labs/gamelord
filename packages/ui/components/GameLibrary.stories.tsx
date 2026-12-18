@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, userEvent, waitFor, within } from "storybook/test";
 import { GameLibrary } from "./GameLibrary";
@@ -672,4 +672,175 @@ export const LargeLibrary: Story = {
     },
   },
   render: () => <LargeLibraryRenderer />,
+};
+
+/**
+ * Host harness with system-style tabs above one scroll container, like
+ * LibraryView. "All" holds the 500-game library (virtualized grid); each
+ * platform tab holds about 70 games (FLIP grid). "Drop to 100 games" shrinks
+ * the library, to show clamping.
+ */
+function TabbedLibraryRenderer() {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [scrollPositions] = useState(() => new Map<string, number>());
+  const [tab, setTab] = useState<string | null>(null);
+  const [library, setLibrary] = useState(largeLibrary);
+  const tabGames = tab ? library.filter((game) => game.platform === tab) : library;
+
+  return (
+    <div className="bg-background flex h-screen flex-col">
+      <div className="flex gap-2 border-b p-4">
+        {[null, "NES", "PS1"].map((key) => (
+          <button
+            aria-pressed={tab === key}
+            className="rounded border px-3 py-1 text-sm"
+            key={key ?? "all"}
+            onClick={() => setTab(key)}
+            type="button"
+          >
+            {key ?? "All"}
+          </button>
+        ))}
+        <button
+          className="ml-auto rounded border px-3 py-1 text-sm"
+          onClick={() => setLibrary((games) => games.slice(0, 100))}
+          type="button"
+        >
+          Drop to 100 games
+        </button>
+      </div>
+      <div
+        className="relative z-0 flex-1 overflow-auto p-4"
+        data-testid="library-scroll"
+        ref={scrollRef}
+      >
+        <GameLibrary
+          games={tabGames}
+          onPlayGame={() => {
+            /* storybook action placeholder */
+          }}
+          scrollContainerRef={scrollRef}
+          scrollKey={tab ?? "all"}
+          scrollPositions={scrollPositions}
+        />
+      </div>
+    </div>
+  );
+}
+
+/** Sets scrollTop and waits for the scroll event that saves it. */
+const scrollContainerTo = async (container: HTMLElement, top: number) => {
+  const scrolled = new Promise((resolve) => {
+    container.addEventListener("scroll", resolve, { once: true });
+  });
+  container.scrollTop = top;
+  await scrolled;
+  await expect(container.scrollTop).toBeCloseTo(top, 0);
+};
+
+/**
+ * Clicks a tab. Returns the state right after React commits, before the next
+ * frame can paint (`cardsInViewBeforeFrame`), and every scrollTop the container
+ * reports while switching (`seen`).
+ */
+const switchTab = async (canvasElement: HTMLElement, container: HTMLElement, name: string) => {
+  const seen: Array<number> = [];
+  const record = () => seen.push(container.scrollTop);
+  container.addEventListener("scroll", record);
+  // A plain click, so no animation frame can run between the click and the
+  // check below. React flushes the click's update in a microtask.
+  within(canvasElement).getByRole("button", { name, exact: true }).click();
+  await new Promise<void>((resolve) => queueMicrotask(resolve));
+  const cardsInViewBeforeFrame = hasCardInView(canvasElement, container);
+  // Let the browser dispatch any scroll events from the switch.
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  container.removeEventListener("scroll", record);
+  return { cardsInViewBeforeFrame, seen };
+};
+
+/** True if some game card overlaps the scroll container's viewport. */
+const hasCardInView = (canvasElement: HTMLElement, container: HTMLElement) => {
+  const view = container.getBoundingClientRect();
+  return within(canvasElement)
+    .queryAllByRole("button", { name: /^Play / })
+    .some((card) => {
+      const rect = card.getBoundingClientRect();
+      return rect.bottom > view.top && rect.top < view.bottom;
+    });
+};
+
+/**
+ * Each tab keeps its own scroll position. Scroll "All" (the virtualized
+ * 500-game grid), switch to "NES" (starts at the top on its first visit),
+ * scroll it, then switch back: each tab returns to its offset, with no scroll
+ * event at another offset on the way, and cards rendered in view.
+ */
+export const RetainScrollPerTab: Story = {
+  args: {
+    games: largeLibrary,
+    onPlayGame() {
+      /* storybook action placeholder */
+    },
+  },
+  render: () => <TabbedLibraryRenderer />,
+  play: async ({ canvasElement }) => {
+    const container = within(canvasElement).getByTestId("library-scroll");
+    await waitFor(() => expect(hasCardInView(canvasElement, container)).toBe(true));
+
+    await scrollContainerTo(container, 3000);
+    await waitFor(() => expect(hasCardInView(canvasElement, container)).toBe(true));
+
+    // First visit to NES starts at the top.
+    await switchTab(canvasElement, container, "NES");
+    await expect(container.scrollTop).toBe(0);
+    await scrollContainerTo(container, 400);
+
+    // Back to All: restored, with the virtualized rows for that offset already
+    // rendered before the next frame, and never reported at another offset.
+    const toAll = await switchTab(canvasElement, container, "All");
+    await expect(Math.abs(container.scrollTop - 3000)).toBeLessThanOrEqual(1);
+    await expect(toAll.cardsInViewBeforeFrame).toBe(true);
+    for (const top of toAll.seen) {
+      await expect(Math.abs(top - 3000)).toBeLessThanOrEqual(1);
+    }
+
+    // Back to NES: its own offset.
+    const toNes = await switchTab(canvasElement, container, "NES");
+    await expect(Math.abs(container.scrollTop - 400)).toBeLessThanOrEqual(1);
+    await expect(toNes.cardsInViewBeforeFrame).toBe(true);
+  },
+};
+
+/**
+ * A saved offset past the end of a tab's new content is clamped. Scroll "All"
+ * near the bottom of 500 games, switch to "NES", shrink the library to 100
+ * games, then return to "All": it lands at the new bottom.
+ */
+export const RetainScrollPerTabClamped: Story = {
+  args: {
+    games: largeLibrary,
+    onPlayGame() {
+      /* storybook action placeholder */
+    },
+  },
+  render: () => <TabbedLibraryRenderer />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const container = canvas.getByTestId("library-scroll");
+    await waitFor(() => expect(hasCardInView(canvasElement, container)).toBe(true));
+
+    const savedTop = container.scrollHeight - container.clientHeight - 10;
+    await scrollContainerTo(container, savedTop);
+
+    await switchTab(canvasElement, container, "NES");
+    await userEvent.click(canvas.getByRole("button", { name: "Drop to 100 games" }));
+
+    const toAll = await switchTab(canvasElement, container, "All");
+    await expect(toAll.cardsInViewBeforeFrame).toBe(true);
+    const maxTop = container.scrollHeight - container.clientHeight;
+    await expect(maxTop).toBeGreaterThan(0);
+    await expect(maxTop).toBeLessThan(savedTop);
+    await expect(Math.abs(container.scrollTop - maxTop)).toBeLessThanOrEqual(1);
+    await expect(hasCardInView(canvasElement, container)).toBe(true);
+  },
 };

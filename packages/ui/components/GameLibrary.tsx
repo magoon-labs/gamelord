@@ -43,6 +43,7 @@ function DiscPlaceholderCard({ discNumber, discTotal }: { discNumber: number; di
 }
 import { useFlipAnimation } from "../hooks/useFlipAnimation";
 import { useScrollContainer } from "../hooks/useScrollContainer";
+import { useScrollPositionMemory } from "../hooks/useScrollPositionMemory";
 import { useMosaicVirtualizer } from "../hooks/useMosaicVirtualizer";
 import { useScrollLetterIndicator } from "../hooks/useScrollLetterIndicator";
 import { ScrollLetterIndicator } from "./ScrollLetterIndicator";
@@ -71,6 +72,19 @@ export interface GameLibraryProps {
   onToggleFavorite?: (game: Game) => void;
   /** Ref to the scrollable container (for virtualization). */
   scrollContainerRef?: React.RefObject<HTMLElement | null>;
+  /**
+   * Identifies the host's current view, such as a system tab (`all`, `nes`).
+   * The scroll container's offset is remembered per key and restored, clamped
+   * to the new content height, when that key comes back. A key seen for the
+   * first time starts at the top. Omit to leave scrolling alone.
+   */
+  scrollKey?: string;
+  /**
+   * Store for the per-key offsets. Pass one the host owns when this component
+   * can unmount between views (e.g. an empty tab), so offsets survive. In memory
+   * only. Defaults to a store owned by this component.
+   */
+  scrollPositions?: Map<string, number>;
   /**
    * Called once after the grid has measured its container and computed
    * layout positions for the first time. The host can use this to defer
@@ -119,6 +133,8 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
   onPlayGame,
   onToggleFavorite,
   scrollContainerRef,
+  scrollKey,
+  scrollPositions,
   onReady,
   isRevealing,
 }) => {
@@ -339,7 +355,21 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
     return computeRowLayout(aspectRatios, containerWidth);
   }, [aspectRatios, containerWidth]);
 
-  const { scrollTop, viewportHeight } = useScrollContainer(scrollContainerRef);
+  const { scrollTop, viewportHeight, syncScrollTop } = useScrollContainer(scrollContainerRef);
+
+  // ---- Per-view scroll memory (e.g. system tabs) ----
+  // Restores in a layout effect once the grid has its width, so both the FLIP
+  // path and the virtualized path have their final height. The restore then
+  // syncs scrollTop into state, so the virtualizer renders the restored rows in
+  // the same frame instead of one frame later.
+  const [ownScrollPositions] = useState(() => new Map<string, number>());
+  useScrollPositionMemory({
+    onRestore: syncScrollTop,
+    positions: scrollPositions ?? ownScrollPositions,
+    ready: containerWidth > 0 || displayItems.length === 0,
+    scrollContainerRef,
+    scrollKey,
+  });
 
   const gridOffsetTop = gridRef.current?.offsetTop ?? 0;
   const gridRelativeScrollTop = Math.max(0, scrollTop - gridOffsetTop);
