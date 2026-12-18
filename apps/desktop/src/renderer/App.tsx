@@ -10,14 +10,13 @@ import {
   Button,
   UpdateNotification,
   Game as UiGame,
-  cn,
   type GameCardMenuItem,
   type CommandAction,
   type UpdateStatus,
   type UpdateProgress,
 } from "@gamelord/ui";
 import { useSfx } from "./hooks/useSfx";
-import { AlertTriangle, Cpu, Heart, ImageDown, Settings, SunMoon, Moon, Sun } from "lucide-react";
+import { AlertTriangle, Cpu, ImageDown, Settings, SunMoon, Moon, Sun } from "lucide-react";
 import { DevAgentation } from "./components/DevAgentation";
 import { DevBranchBadge } from "./components/DevBranchBadge";
 import { LibraryView } from "./components/LibraryView";
@@ -468,20 +467,11 @@ function App() {
     (game: UiGame): Array<GameCardMenuItem> => {
       const items: Array<GameCardMenuItem> = [];
 
-      items.push(
-        {
-          label: game.favorite ? "Unfavorite" : "Favorite",
-          icon: <Heart className={cn("h-4 w-4", game.favorite && "fill-current")} />,
-          onClick: () => {
-            api.library.updateGame(game.id, { favorite: !game.favorite });
-          },
-        },
-        {
-          label: "Change Core",
-          icon: <Cpu className="h-4 w-4" />,
-          onClick: () => void handleChangeCore(game),
-        },
-      );
+      items.push({
+        label: "Change Core",
+        icon: <Cpu className="h-4 w-4" />,
+        onClick: () => void handleChangeCore(game),
+      });
 
       if (!game.coverArt) {
         items.push({

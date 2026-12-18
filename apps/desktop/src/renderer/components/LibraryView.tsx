@@ -23,7 +23,7 @@ import {
   type ArtworkSyncPhase,
   type CommandAction,
 } from "@gamelord/ui";
-import { Plus, FolderOpen, RefreshCw, ImageDown, X } from "lucide-react";
+import { Plus, FolderOpen, RefreshCw, ImageDown, X, Heart } from "lucide-react";
 import type { Game as AppGame, GameSystem } from "../../types/library";
 import type { ArtworkProgress } from "../../types/artwork";
 import type { GamelordAPI } from "../types/global";
@@ -631,6 +631,19 @@ export const LibraryView: React.FC<{
     [idToGame, api, playSfx],
   );
 
+  // Use the same optimistic update and sound for the heart and the options menu.
+  const getCardMenuItems = useCallback(
+    (game: UiGame): Array<GameCardMenuItem> => [
+      {
+        label: game.favorite ? "Unfavorite" : "Favorite",
+        icon: <Heart className={cn("h-4 w-4", game.favorite && "fill-current")} />,
+        onClick: () => handleToggleFavorite(game),
+      },
+      ...(getMenuItems?.(game) ?? []),
+    ],
+    [getMenuItems, handleToggleFavorite],
+  );
+
   const filteredGames = useMemo(
     () => (selectedSystem ? games.filter((game) => game.systemId === selectedSystem) : games),
     [games, selectedSystem],
@@ -946,7 +959,7 @@ export const LibraryView: React.FC<{
               void handlePlayUiGame(g, cardRect);
             }}
             onGameOptions={handleUiGameOptions}
-            getMenuItems={getMenuItems}
+            getMenuItems={getCardMenuItems}
             onToggleFavorite={handleToggleFavorite}
             artworkSyncStore={artworkSyncStore}
             launchingGameId={launchingGameId}
