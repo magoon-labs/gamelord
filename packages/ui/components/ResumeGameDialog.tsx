@@ -28,9 +28,16 @@ export const ResumeGameDialog: React.FC<ResumeGameDialogProps> = ({
 }) => {
   const [remember, setRemember] = useState(false);
 
+  // The content stays mounted while the close animation plays, so ignore Escape by then.
+  const handleEscape = () => {
+    if (open) {
+      onCancel();
+    }
+  };
+
   return (
     <AlertDialog open={open}>
-      <AlertDialogContent className="sm:max-w-md">
+      <AlertDialogContent className="sm:max-w-md" onEscapeKeyDown={handleEscape}>
         <AlertDialogHeader>
           <AlertDialogTitle>Resume Game?</AlertDialogTitle>
           <AlertDialogDescription>
