@@ -84,6 +84,34 @@ describe("CoreSelectDialog", () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
+  it("calls onCancel once and never onSelect when Escape is pressed", () => {
+    const { props } = renderDialog();
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+    expect(props.onCancel).toHaveBeenCalledTimes(1);
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
+
+  it("calls onCancel once when Escape is pressed while cores are loading", () => {
+    const { props } = renderDialog({ cores: [] });
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+    expect(props.onCancel).toHaveBeenCalledTimes(1);
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
+
+  it("ignores Escape while the close animation plays", () => {
+    const { props, rerender } = renderDialog();
+
+    rerender(<CoreSelectDialog {...props} open={false} />);
+    expect(screen.getByText("Choose Emulator Core")).toBeTruthy();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+    expect(props.onCancel).not.toHaveBeenCalled();
+  });
+
   it("does not render dialog content when open is false", () => {
     renderDialog({ open: false });
 
