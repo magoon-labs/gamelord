@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Game, GameSystem } from "../types/library";
 import App from "./App";
@@ -26,6 +26,7 @@ const system: GameSystem = {
 const updateGame = vi.fn().mockResolvedValue(undefined);
 const syncGame = vi.fn().mockResolvedValue({ success: true });
 const getCoresForSystem = vi.fn<() => Promise<Array<CoreInfo>>>();
+const launch = vi.fn().mockResolvedValue({ success: false, error: "cancelled" });
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -42,7 +43,7 @@ beforeEach(() => {
     contentReady: vi.fn(),
     emulator: {
       getCoresForSystem,
-      launch: vi.fn().mockResolvedValue({ success: false, error: "cancelled" }),
+      launch,
     },
     library: {
       getConfig: vi.fn().mockResolvedValue({ systems: [] }),
@@ -81,6 +82,8 @@ describe("Game card options", () => {
     expect(updateGame).toHaveBeenNthCalledWith(2, game.id, { favorite: false });
     expect(updateGame).toHaveBeenCalledTimes(2);
     expect(play.mock.calls.filter(([sound]) => sound === "favoritePop")).toHaveLength(2);
+    expect(getCoresForSystem).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
   });
 
   it("keeps the heart button and the other menu actions working", async () => {
@@ -93,17 +96,14 @@ describe("Game card options", () => {
     await chooseOption("Download Artwork");
     expect(syncGame).toHaveBeenCalledWith(game.id);
 
-    // A saved preference keeps the unrelated click-to-launch bug (#629)
-    // from opening the same chooser through the card's play handler.
-    const preference = `gamelord:core-preference:${system.id}`;
-    localStorage.setItem(preference, "core-a");
     getCoresForSystem.mockResolvedValue([
       { name: "core-a", displayName: "Core A", description: "", installed: true },
       { name: "core-b", displayName: "Core B", description: "", installed: true },
     ]);
     await chooseOption("Change Core");
-    await waitFor(() => expect(localStorage.getItem(preference)).toBeNull());
     await screen.findByRole("alertdialog", { name: "Choose Emulator Core" });
+    expect(getCoresForSystem).toHaveBeenCalledTimes(1);
+    expect(launch).not.toHaveBeenCalled();
     expect(updateGame).toHaveBeenCalledTimes(1);
   });
 });

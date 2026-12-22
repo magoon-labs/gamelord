@@ -91,13 +91,25 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
     const artworkSyncPhase = useArtworkSyncPhase(artworkSyncStore, game.id);
     // Resolve menu items: prefer lazy factory over static array
     const menuItems = menuItemsProp ?? (getMenuItems ? getMenuItems(game) : undefined);
+    // Clicks on the controls inside the card stop their own propagation, but the
+    // options menu renders in a portal, so its clicks bubble here with a target
+    // outside the card. Only clicks inside the card start the game.
     const handlePlay = (e: React.MouseEvent) => {
+      if (!e.currentTarget.contains(e.target as Node)) {
+        return;
+      }
       e.preventDefault();
       const rect = e.currentTarget.getBoundingClientRect();
       onPlay(game, rect);
     };
 
+    // Enter and Space start the game only when the card itself has focus. Events
+    // from the controls inside the card, and from the portaled options menu,
+    // bubble up here too.
     const handleKeyDown = (e: React.KeyboardEvent) => {
+      if (document.activeElement !== e.currentTarget) {
+        return;
+      }
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
         const rect = e.currentTarget.getBoundingClientRect();

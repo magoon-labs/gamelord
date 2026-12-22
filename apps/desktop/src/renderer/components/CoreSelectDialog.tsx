@@ -44,10 +44,18 @@ export const CoreSelectDialog: React.FC<CoreSelectDialogProps> = ({
   const [remember, setRemember] = useState(false);
   const isLoading = cores.length === 0;
 
+  // The content stays mounted while the close animation plays, so ignore Escape by then.
+  const handleEscape = () => {
+    if (open) {
+      onCancel();
+    }
+  };
+
   return (
     <AlertDialog open={open}>
       <AlertDialogContent
         className="sm:max-w-md"
+        onEscapeKeyDown={handleEscape}
         overlayClassName={suppressOverlayAnimation ? "[animation-duration:0ms]" : undefined}
         style={suppressOverlayAnimation ? { animationDelay: "0ms" } : undefined}
       >

@@ -149,7 +149,13 @@ jobs:
   chromatic:
     name: Visual Regression (Chromatic)
     needs: changes
-    if: needs.changes.outputs.ui == 'true'
+    # Fork PRs don't get repository secrets, so Chromatic would fail with a
+    # missing project token. They report through chromatic-skip instead, and
+    # Chromatic still runs on their merge-group commit, which has secrets.
+    if: >-
+      needs.changes.outputs.ui == 'true' &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -174,10 +180,17 @@ jobs:
   chromatic-skip:
     name: Visual Regression (Chromatic)
     needs: changes
-    if: needs.changes.outputs.ui != 'true'
+    # The exact complement of the chromatic job's condition.
+    if: >-
+      needs.changes.outputs.ui != 'true' ||
+      (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name != github.repository)
     runs-on: ubuntu-latest
     steps:
-      - run: echo "No code changes detected — skipping"
+      - if: needs.changes.outputs.ui != 'true'
+        run: echo "No code changes detected — skipping"
+      - if: needs.changes.outputs.ui == 'true'
+        run: echo "Fork PR, no Chromatic token — Chromatic runs in the merge queue instead"
 
   native-addon:
     name: Native Addon Build (${{ matrix.os }})
