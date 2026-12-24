@@ -4,7 +4,7 @@ GameLord is a native emulator frontend (OpenEmu-style) where Electron handles UI
 
 ## How It Works
 
-1. **Native addon** (`apps/desktop/native/src/libretro_core.cc`) loads libretro `.dylib` cores directly, implementing the full libretro frontend API (environment callbacks, video/audio/input)
+1. **Native addon** (`apps/desktop/native/src/libretro_core.cc`) loads libretro cores (`.dylib` on macOS, `.dll` on Windows, `.so` on Linux) directly, implementing the full libretro frontend API (environment callbacks, video/audio/input)
 2. **Utility process** (`core-worker.ts`) runs the emulation loop in a dedicated Electron utility process with hybrid sleep+spin frame pacing (~0.1-0.5ms jitter)
 3. **Video and audio** go straight from the worker to the game window over a `MessagePort`, bypassing the main process so its work can't delay them. Main creates the channel when the window reports it's ready, and the preload hands the port to the page with `window.postMessage`, because `contextBridge` would copy every frame. Messages are still copied by structured clone. A `SharedArrayBuffer` can't cross into a utility process, so true zero-copy would need a different mechanism. `EmulationWorkerClient` manages the worker lifecycle and request/response protocol.
 4. **Renderer** buffers the latest frame, then uploads it as a texture and draws it through the multi-pass shader pipeline in `packages/ui/webgl/` on the next `requestAnimationFrame`. Audio plays via Web Audio API with seamless chunk scheduling
@@ -47,5 +47,8 @@ apps/desktop/src/preload.ts   - Renderer API bridge
 - **PSX:** pcsx_rearmed (PCSX ReARMed, primary), mednafen_psx_hw (Beetle PSX HW), swanstation (SwanStation) — requires BIOS file (`scph5501.bin`). SwanStation (DuckStation fork) enables full chtdb cheat support including extended code types.
 - **Sega Saturn:** mednafen_saturn (Beetle Saturn, primary), yabause — requires BIOS files (`sega_101.bin`, `mpr-17933.bin`)
 - **GameCube:** dolphin (Dolphin) — no BIOS files required (HLE BIOS)
-- Cores located at: `~/Library/Application Support/GameLord/cores/`
-- BIOS files located at: `~/Library/Application Support/GameLord/BIOS/` (created automatically on startup, mirrors OpenEmu convention)
+- Cores and BIOS live under Electron's `userData` directory, in `cores/` and `BIOS/` (BIOS is created automatically on startup, mirroring the OpenEmu convention):
+  - macOS: `~/Library/Application Support/GameLord/`
+  - Windows: `%APPDATA%\GameLord\`
+  - Linux: `~/.config/GameLord/` (or `$XDG_CONFIG_HOME/GameLord/`)
+- Cores download on demand from the libretro buildbot for the current OS and architecture (`CoreDownloader.ts`).

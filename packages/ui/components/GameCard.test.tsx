@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { beforeEach, describe, it, expect, vi } from "vitest";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { GameCard, Game } from "./GameCard";
@@ -121,6 +121,163 @@ describe("GameCard", () => {
 
       await user.click(screen.getByRole("button", { name: /options for super mario bros/i }));
       expect(onOptions).toHaveBeenCalledWith(mockGame);
+      expect(onPlay).not.toHaveBeenCalled();
+    });
+
+    it("calls onPlay when the cover image inside the card is clicked", async () => {
+      const user = userEvent.setup();
+      const onPlay = vi.fn();
+      const gameWithArt = { ...mockGame, coverArt: "artwork://test.png" };
+      const { container } = render(<GameCard game={gameWithArt} onPlay={onPlay} />);
+
+      const img = container.querySelector("img");
+      if (!img) {
+        throw new Error("expected the card to render a cover image");
+      }
+      await user.click(img);
+      expect(onPlay).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("controls do not start the game (#629)", () => {
+    const menuItem = { label: "Favorite", onClick: vi.fn() };
+
+    beforeEach(() => {
+      menuItem.onClick.mockClear();
+    });
+
+    function renderCardWithControls() {
+      const onPlay = vi.fn();
+      const onToggleFavorite = vi.fn();
+      render(
+        <GameCard
+          game={mockGame}
+          getMenuItems={() => [menuItem]}
+          onPlay={onPlay}
+          onToggleFavorite={onToggleFavorite}
+        />,
+      );
+      return { onPlay, onToggleFavorite };
+    }
+
+    const cardName = /play super mario bros/i;
+    const optionsName = /options for super mario bros/i;
+    const favoriteName = /favorite super mario bros/i;
+
+    async function openOptionsMenu(
+      user: ReturnType<typeof userEvent.setup>,
+      how: "mouse" | "Enter" | "Space",
+    ) {
+      if (how === "mouse") {
+        await user.click(screen.getByRole("button", { name: optionsName }));
+      } else {
+        screen.getByRole("button", { name: optionsName }).focus();
+        await user.keyboard(how === "Space" ? " " : "{Enter}");
+      }
+      return screen.findByRole("menuitem", { name: /favorite/i });
+    }
+
+    it.each(["mouse", "Enter", "Space"] as const)(
+      "runs a menu item chosen with %s without calling onPlay",
+      async (how) => {
+        const user = userEvent.setup();
+        const { onPlay } = renderCardWithControls();
+
+        const item = await openOptionsMenu(user, how);
+        if (how === "mouse") {
+          await user.click(item);
+        } else {
+          await user.keyboard(how === "Space" ? " " : "{Enter}");
+        }
+
+        expect(menuItem.onClick).toHaveBeenCalledTimes(1);
+        expect(onPlay).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(["Enter", "Space"] as const)(
+      "opens the options menu with %s without calling onPlay",
+      async (how) => {
+        const user = userEvent.setup();
+        const { onPlay } = renderCardWithControls();
+
+        await openOptionsMenu(user, how);
+
+        expect(screen.getByRole("menu")).toBeInTheDocument();
+        expect(onPlay).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(["Enter", "Space"] as const)(
+      "calls onOptions with %s on the options button without calling onPlay",
+      async (how) => {
+        const user = userEvent.setup();
+        const onPlay = vi.fn();
+        const onOptions = vi.fn();
+        render(<GameCard game={mockGame} onOptions={onOptions} onPlay={onPlay} />);
+
+        screen.getByRole("button", { name: optionsName }).focus();
+        await user.keyboard(how === "Space" ? " " : "{Enter}");
+
+        expect(onOptions).toHaveBeenCalledTimes(1);
+        expect(onPlay).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(["Enter", "Space"] as const)(
+      "toggles the favorite with %s without calling onPlay",
+      async (how) => {
+        const user = userEvent.setup();
+        const { onPlay, onToggleFavorite } = renderCardWithControls();
+
+        screen.getByRole("button", { name: favoriteName }).focus();
+        await user.keyboard(how === "Space" ? " " : "{Enter}");
+
+        expect(onToggleFavorite).toHaveBeenCalledTimes(1);
+        expect(onPlay).not.toHaveBeenCalled();
+      },
+    );
+
+    it("does not call onPlay when the open options menu itself is clicked", async () => {
+      const user = userEvent.setup();
+      const { onPlay } = renderCardWithControls();
+
+      await openOptionsMenu(user, "mouse");
+      await user.click(screen.getByRole("menu"));
+
+      expect(menuItem.onClick).not.toHaveBeenCalled();
+      expect(onPlay).not.toHaveBeenCalled();
+    });
+
+    it("still starts the game from the focused card after tabbing back from a control", async () => {
+      const user = userEvent.setup();
+      const { onPlay } = renderCardWithControls();
+
+      // Tab order: card, favorite, options.
+      await user.tab();
+      expect(screen.getByRole("button", { name: cardName })).toHaveFocus();
+      await user.tab();
+      await user.tab();
+      expect(screen.getByRole("button", { name: optionsName })).toHaveFocus();
+      await user.tab({ shift: true });
+      await user.tab({ shift: true });
+      expect(screen.getByRole("button", { name: cardName })).toHaveFocus();
+      await user.keyboard("{Enter}");
+
+      expect(onPlay).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps arrow keys, Escape and focus return working in the options menu", async () => {
+      const user = userEvent.setup();
+      const { onPlay } = renderCardWithControls();
+
+      await openOptionsMenu(user, "mouse");
+      await user.keyboard("{ArrowDown}");
+      await user.keyboard("{Escape}");
+
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: optionsName })).toHaveFocus();
+      expect(menuItem.onClick).not.toHaveBeenCalled();
       expect(onPlay).not.toHaveBeenCalled();
     });
   });
