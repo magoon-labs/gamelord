@@ -78,6 +78,26 @@ test "fast forward remembers the last speed chosen, and raising the volume unmut
     assert c.gain() == 0.5
 }
 
+test "each action makes its own sound, and a load only once it has worked" {
+    let c = blood_spike.overlay.Controls {}
+    c.act(.TogglePause)
+    assert c.sound == .Some(.Pause)
+    c.act(.TogglePause)
+    assert c.sound == .Some(.Resume)
+    c.act(.Toggle { menu: .Speed })
+    assert c.sound == .Some(.MenuOpen)
+    c.act(.Toggle { menu: .Shader })
+    assert c.sound == .Some(.MenuOpen)
+    c.act(.Toggle { menu: .Shader })
+    assert c.sound == .Some(.MenuClose)
+    c.sound = .None
+    c.act(.Load)
+    c.notify(.Empty { slot: 0 }, 0)
+    assert c.sound is .None
+    c.notify(.Loaded { slot: 0 }, 0)
+    assert c.sound == .Some(.Load)
+}
+
 test "clicking a button works it once and the keyboard still plays the game" {
     let s = blood_spike.play.State {}
     s.controls.visible = true

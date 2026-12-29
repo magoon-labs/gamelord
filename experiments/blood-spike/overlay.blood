@@ -61,6 +61,8 @@ pub struct Controls {
     shader: blood_spike.shaders.Preset = .Pixel
     controllers: u32 = 0
     request: Request = .None
+    /// The sound the last action makes; the player's loop plays it.
+    sound: Option<blood_spike.sfx.Sound> = .None
     notice: Notice = .None
     notice_until_ns: u64 = 0
     /// How far in the bars, the menu and the message are, 0 to 1. `tick` moves them along with the
@@ -81,7 +83,22 @@ const SIDE_PAD: f32 = 24.0
 /// Below this width the save and load buttons drop their labels.
 const LABELS_WIDTH: f32 = 820.0
 
+/// What doing `act` sounds like. A load only sounds once it has worked.
+fn Controls.sound_of(c: Controls, act: Act) -> Option<blood_spike.sfx.Sound> {
+    match act {
+        .TogglePause => .Some(if c.paused { .Resume } else { .Pause })
+        .ToggleFast => .Some(.FastForward)
+        .Toggle { menu } => .Some(if c.menu == menu { .MenuClose } else { .MenuOpen })
+        .Save => .Some(.Save)
+        .ToggleMute => .Some(if c.muted { .ToggleOn } else { .ToggleOff })
+        .Reset | .SetSpeed { .. } | .SelectSlot { .. } | .SetShader { .. } => .Some(.Click)
+        .Load | .SetVolume { .. } | .Close => .None
+    }
+}
+
 pub fn Controls.act(mut c: Controls, act: Act) {
+    let sound = c.sound_of(act)
+    if sound.is_some() { c.sound = sound }
     let menu = c.menu
     c.menu = .Closed
     match act {
@@ -148,6 +165,7 @@ pub fn Controls.tick(mut c: Controls, now_ns: u64) {
 
 pub fn Controls.notify(mut c: Controls, notice: Notice, now_ns: u64) {
     c.notice = notice
+    if notice is .Loaded { .. } { c.sound = .Some(.Load) }
     c.notice_until_ns = now_ns + NOTICE_NS
 }
 

@@ -28,6 +28,8 @@ pub struct State {
 
 const WINDOW_HEIGHT: f32 = 720.0
 const AUDIO_LATENCY_US: u32 = 64000
+/// How loud the interface sounds are, apart from the game's volume.
+const SFX_VOLUME: f32 = 0.5
 
 /// The ALSA output in `audio_out.c`.
 extern service AudioOut {
@@ -187,7 +189,12 @@ pub fn main() -> u8 {
         for _ in 0..skip { blood_spike.Retro.run() }
         while blood_spike.Retro.audio_drain(mut samples).to_u64() > 0 {}
 
-        let audio_error = AudioOut.open(blood_spike.Retro.sample_rate().to_u32(), AUDIO_LATENCY_US)
+        let sample_rate = blood_spike.Retro.sample_rate()
+        let mixer = blood_spike.sfx.Mixer { rate: sample_rate.to_f32() }
+        // Silence to play for one emulated frame, whose length isn't a whole number of samples.
+        let quiet_per_frame = sample_rate / blood_spike.Retro.fps()
+        let quiet_due: f64 = 0.0
+        let audio_error = AudioOut.open(sample_rate.to_u32(), AUDIO_LATENCY_US)
         if audio_error != 0 { std.sys.Stdio.eprintln("warning: no sound, ALSA error $audio_error") }
         defer AudioOut.close()
         if blood_spike.gamepad.Gamepads.open() != 0 {
@@ -260,23 +267,36 @@ pub fn main() -> u8 {
                 .Load => state.controls.notify(blood_spike.states.load(states, slot), now)
             }
             state.controls.request = .None
+            if state.controls.sound is .Some(sound) { mixer.play(sound, SFX_VOLUME) }
+            state.controls.sound = .None
             frames += 1
             if frame_limit > 0 && frames >= frame_limit { runner.request_quit() }
             runner.invalidate(ui.app.MAIN)
-            if state.controls.paused { continue }
-            for _ in 0..state.controls.speed { blood_spike.Retro.run() }
+            let speed = if state.controls.paused { 0 } else { state.controls.speed }
+            for _ in 0..speed { blood_spike.Retro.run() }
             loop {
                 let drained = blood_spike.Retro.audio_drain(mut samples).to_u64()
-                // Sound only makes sense at normal speed, as in the Electron app.
-                if state.controls.speed == 1 {
+                // The game's sound only makes sense at normal speed, as in the Electron app.
+                if speed == 1 {
                     scale(mut samples, drained, state.controls.gain())
+                    mixer.mix(mut samples, drained)
                     AudioOut.write(samples.view_of()[0..drained])
                 }
                 if drained < samples.len() { break }
             }
+            // The output keeps running without the game, so the interface can still be heard.
+            if speed != 1 {
+                quiet_due += quiet_per_frame
+                let count = quiet_due.to_u64() * 2
+                quiet_due -= quiet_due.to_u64().to_f64()
+                for i in 0..count { samples[i] = 0 }
+                mixer.mix(mut samples, count)
+                AudioOut.write(samples.view_of()[0..count])
+            }
             let delay = AudioOut.delay()
             if delay < min_delay { min_delay = delay }
             if delay > max_delay { max_delay = delay }
+            if speed == 0 { continue }
 
             let width = blood_spike.Retro.frame_width().to_u64()
             let height = blood_spike.Retro.frame_height().to_u64()
