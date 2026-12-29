@@ -1,6 +1,6 @@
-# Screenshot Hosting for PRs
+# Screenshots and Videos in PRs
 
-PR screenshots are hosted on Vercel Blob. Two scripts handle the full pipeline — capture and upload — so Claude Code can programmatically screenshot the running app and embed the result in PRs with no manual interaction.
+Upload PR media to GitHub with `gh`'s `--attach` flag (`gh` 2.99 or newer). It works for images and videos on `gh pr create`, `gh pr edit`, `gh pr comment` and the matching `gh issue` commands, and it uses your GitHub login.
 
 ## Full workflow
 
@@ -9,46 +9,31 @@ PR screenshots are hosted on Vercel Blob. Two scripts handle the full pipeline �
 cd apps/desktop && pnpm dev
 
 # 2. Capture a screenshot of the running app
-./scripts/capture-screenshot.sh /tmp/library.png
+./scripts/capture-screenshot.sh /tmp/library.jpg
 
-# 3. Upload to Vercel Blob
-URL=$(./scripts/upload-screenshot.sh /tmp/library.png)
+# 3. Reference the file in the PR body, where it should appear
+gh pr view <number> --json body -q .body > /tmp/body.md
+#    ![Library window](./library.jpg)
+#    ![](./walkthrough.mp4)
 
-# 4. Embed in PR body
-BODY=$(gh pr view <number> --json body -q .body)
-gh pr edit <number> --body "${BODY}
-
-![Library window](${URL})"
+# 4. Upload it
+gh pr edit <number> --body-file /tmp/body.md --attach /tmp/library.jpg --attach /tmp/walkthrough.mp4
 ```
 
-## Scripts
+- `gh` replaces each reference with the uploaded URL. Paths are relative to the body file.
+- A file the body doesn't reference is added at the end. For an image, set its alt text with `--attach '/tmp/library.jpg#Library window'`.
+- Put a video reference on its own line. It becomes a player and can't have alt text.
 
-### `scripts/capture-screenshot.sh [output-path] [--cdp-port PORT]`
+Older PRs load their images from a Vercel Blob store, so don't delete that store.
 
-Connects to the running Electron app via CDP (playwright) and saves a PNG screenshot.
+## `scripts/capture-screenshot.sh [output-path] [--cdp-port PORT]`
 
-- Default output: `/tmp/gamelord-screenshot.png`
+Connects to the running Electron app via CDP (playwright) and saves a screenshot.
+
+- Default output: `/tmp/gamelord-screenshot.jpg`
 - Default CDP port: `9222` (reads `CDP_PORT` env var, then `--cdp-port` flag)
-- Outputs JPEG by default (quality 80) to stay under GitHub's ~5MB camo proxy limit
+- Saves JPEG (quality 80), or PNG if the path ends in `.png`
 - Uses `playwright` (project dev dependency)
-
-### `scripts/upload-screenshot.sh <image-path> [pathname]`
-
-Uploads an image to Vercel Blob and prints the public URL.
-
-- Auto-generates a timestamped pathname: `screenshots/20260414-153022-filename.png`
-- Requires `BLOB_READ_WRITE_TOKEN` env var
-- Requires `vercel` CLI (installed globally)
-
-## Environment setup
-
-1. Create a Blob store in Vercel dashboard: project → Storage → Blob → Create (public access)
-2. Copy the `BLOB_READ_WRITE_TOKEN` from the store settings
-3. Add it to `apps/desktop/.env`:
-   ```
-   BLOB_READ_WRITE_TOKEN=vercel_blob_rw_...
-   ```
-4. In worktrees, run `./scripts/setup-worktree.sh` to symlink the `.env` file
 
 ## Storybook screenshots (component-level)
 
@@ -70,8 +55,7 @@ const { chromium } = require('playwright');
 "
 
 # Upload
-export \$(grep BLOB_READ_WRITE_TOKEN apps/desktop/.env)
-URL=\$(./scripts/upload-screenshot.sh /tmp/component.jpg)
+gh pr edit <number> --attach '/tmp/component.jpg#Component in dark mode'
 ```
 
 Use the iframe URL (`/iframe.html?id=...&viewMode=story`) for clean captures without Storybook chrome. Find story IDs in the Storybook sidebar or derive from the story file (e.g., `components-discswapoverlay--missing-disc-with-browse`).
