@@ -92,7 +92,8 @@ fn Controls.sound_of(c: Controls, act: Act) -> Option<blood_spike.sfx.Sound> {
         .Save => .Some(.Save)
         .ToggleMute => .Some(if c.muted { .ToggleOn } else { .ToggleOff })
         .Reset | .SetSpeed { .. } | .SelectSlot { .. } | .SetShader { .. } => .Some(.Click)
-        .Load | .SetVolume { .. } | .Close => .None
+        .Close => .Some(.PowerOff)
+        .Load | .SetVolume { .. } => .None
     }
 }
 
@@ -121,6 +122,15 @@ pub fn Controls.act(mut c: Controls, act: Act) {
         .SetShader { shader } => c.shader = shader
         .Close => {}
     }
+}
+
+/// Takes everything away at once.
+pub fn Controls.dismiss(mut c: Controls) {
+    c.visible = false
+    c.bars = 0.0
+    c.menu = .Closed
+    c.notice_until_ns = 0
+    c.notice_alpha = 0.0
 }
 
 /// Shows the controls when the pointer really moves and puts them away when it leaves the window.

@@ -17,6 +17,9 @@ pub struct State {
     /// Held joypad buttons, one bit per libretro joypad id.
     pad: u32 = 0
     controls: blood_spike.overlay.Controls = blood_spike.overlay.Controls {}
+    power: blood_spike.power.Power = blood_spike.power.Power {}
+    /// What `power` is drawn through; none until its first upload.
+    power_image: ui.ImageId = ui.ImageId.none()
     /// When the next emulated frame is due, on the runner's clock.
     next_frame_ns: u64 = 0
     /// The picture's width over its height, allowing for non-square pixels.
@@ -96,6 +99,12 @@ fn draw(s: State, title: str, core: str, mut v: ui.View<Msg>) {
             v.image("screen", picture, s.screen)
         }
         blood_spike.overlay.draw(mut v, s.controls, title, core)
+        if s.power.showing() {
+            let above = v.style(ui.Style { overlay: true, blocks_input: false })
+            v.col("power", ui.Box { h: .Fill, style: above }) { mut v =>
+                v.image("screen", ui.Size { w: v.width(), h: v.height() }, s.power_image)
+            }
+        }
     }
     v.on_input { move event =>
         match event.kind {
@@ -121,6 +130,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
             // `next_frame_ns` is the time to within a frame.
             s.controls.tick(s.next_frame_ns)
+            s.power.tick(s.next_frame_ns)
         }
         .Pad { bit, down } => {
             let mask = 1u32 << bit
@@ -129,8 +139,13 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         // Key releases stop arriving once the window loses focus.
         .Window { focused } => if !focused { s.pad = 0 }
         .Control { act } => {
+            // The game is over once the screen starts going off.
+            if s.power.phase == .Stopping || s.power.phase == .Off { return }
             s.controls.act(act)
-            if act == .Close { cmds.quit() }
+            if act == .Close {
+                s.controls.dismiss()
+                s.power.begin(.Stopping, s.next_frame_ns)
+            }
             // A clicked button takes the keyboard; hand it back to the game.
             cmds.focus(ui.key("root"))
         }
@@ -155,7 +170,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost, blood_spike.Retro, AudioOut, ui.ImageEffectHost, blood_spike.gamepad.Gamepads } {
         let args = std.os.args()
         if args.len() < 2 {
-            std.sys.Stdio.eprintln("usage: play CORE ROM [--shader pixel|crt-geom] [--stop-after N] [--skip N] [--states DIR] [--show-controls speed|shader|bars]")
+            std.sys.Stdio.eprintln("usage: play CORE ROM [--shader pixel|crt-geom] [--stop-after N] [--skip N] [--states DIR] [--show-controls speed|shader|bars] [--show-power on|off MS]")
             return 2
         }
         // Not `--frames`: the Linux window host reads that flag from the process arguments itself.
@@ -215,8 +230,20 @@ pub fn main() -> u8 {
             controls.hide_at_ns = std.u64.MAX
             controls.menu = match what { "speed" => .Speed, "shader" => .Shader, _ => .Closed }
         }
-        let state = State { aspect: blood_spike.Retro.aspect().to_f32(), controls }
+        let power = blood_spike.power.Power { display: blood_spike.power.Display.from_rom(args[1]) }
+        // Where to start the screen's animation from, to look at one moment of it.
+        let power_phase: blood_spike.power.Phase = .Starting
+        let power_ms: u64 = 0
+        for i in 2..args.len() {
+            if args[i] == "--show-power" && i + 2 < args.len() {
+                if args[i + 1] == "off" { power_phase = .Stopping }
+                power_ms = std.num.parse_u64(args[i + 2]) ?? 0
+            }
+        }
+        if power_phase == .Starting { controls.sound = .Some(.PowerOn) }
+        let state = State { aspect: blood_spike.Retro.aspect().to_f32(), controls, power }
         let applied: Option<blood_spike.shaders.Preset> = .None
+        let power_applied: blood_spike.power.Phase = .On
         let frames: u64 = 0
         let late: u64 = 0
         let worst_late_ns: u64 = 0
@@ -229,6 +256,7 @@ pub fn main() -> u8 {
             mut state,
             { s, mut shell =>
                 shell.window(ui.app.MAIN, "GameLord (Blood spike)", WINDOW_HEIGHT * s.aspect, WINDOW_HEIGHT)
+                shell.on_close(Msg.Control { act: .Close })
                 shell.on_change { info => Msg.Window { focused: info.focused } }
                 shell.at("frame", s.next_frame_ns, Msg.Tick)
             },
@@ -237,7 +265,11 @@ pub fn main() -> u8 {
         ) {
             let now = runner.now_ns()
             // The runner's clock reads 0 until the host has been sampled once.
-            if state.next_frame_ns == 0 { state.next_frame_ns = now }
+            if state.next_frame_ns == 0 {
+                state.next_frame_ns = now
+                state.power.begin(power_phase, now - std.num.min(power_ms * 1000000, now))
+                state.power.tick(now)
+            }
             if now < state.next_frame_ns { continue }
             let lateness = now - state.next_frame_ns
             if lateness > frame_ns / 4 { late += 1 }
@@ -255,7 +287,8 @@ pub fn main() -> u8 {
             }
             // Sampled here because a message for every pointer move would draw, and wait for the
             // display, between emulated frames.
-            state.controls.track_pointer(runner.pointer(ui.app.MAIN), if window is .Some(info) { info.h } else { 0.0 }, now)
+            let closing = state.power.phase == .Stopping || state.power.phase == .Off
+            if !closing { state.controls.track_pointer(runner.pointer(ui.app.MAIN), if window is .Some(info) { info.h } else { 0.0 }, now) }
             state.controls.controllers = blood_spike.gamepad.Gamepads.count()
             let cursor: ui.PointerCursor = if state.controls.visible { .Default } else { .Hidden }
             let _ = runner.with_window(ui.app.MAIN) { mut window => let _ = window.set_cursor(cursor) }
@@ -270,9 +303,21 @@ pub fn main() -> u8 {
             if state.controls.sound is .Some(sound) { mixer.play(sound, SFX_VOLUME) }
             state.controls.sound = .None
             frames += 1
-            if frame_limit > 0 && frames >= frame_limit { runner.request_quit() }
+            if (frame_limit > 0 && frames >= frame_limit) || state.power.phase == .Off { runner.request_quit() }
+            if state.power.showing() {
+                let scale = if window is .Some(info) { info.scale } else { 1.0 }
+                let _ = runner.with_window(ui.app.MAIN) { mut window =>
+                    state.power_image = window.replace_image(state.power_image, state.power.inputs(scale), 2, 1)
+                    if power_applied != state.power.phase && state.power.phase != .Off {
+                        power_applied = state.power.phase
+                        if !window.set_image_effect(state.power_image, state.power.source()) {
+                            std.sys.Stdio.eprintln("error: this Blood can't run the power animation")
+                        }
+                    }
+                }
+            }
             runner.invalidate(ui.app.MAIN)
-            let speed = if state.controls.paused { 0 } else { state.controls.speed }
+            let speed = if state.controls.paused || closing { 0 } else { state.controls.speed }
             for _ in 0..speed { blood_spike.Retro.run() }
             loop {
                 let drained = blood_spike.Retro.audio_drain(mut samples).to_u64()
@@ -362,4 +407,18 @@ test "losing window focus releases every button" {
     assert state.pad == 129
     update(mut state, Msg.Window { focused: false }, mut cmds)
     assert state.pad == 0
+}
+
+test "closing turns the screen off first, puts the controls away and ignores the rest" {
+    let state = State { next_frame_ns: 1000 }
+    state.controls.visible = true
+    state.controls.bars = 1.0
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut state, Msg.Control { act: .Close }, mut cmds)
+    assert state.power.phase == .Stopping && state.controls.bars == 0.0
+    assert state.controls.sound == .Some(.PowerOff)
+    state.controls.sound = .None
+    update(mut state, Msg.Control { act: .TogglePause }, mut cmds)
+    update(mut state, Msg.Control { act: .Close }, mut cmds)
+    assert !state.controls.paused && state.controls.sound is .None && state.power.started_ns == 1000
 }
