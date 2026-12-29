@@ -1,0 +1,123 @@
+/// The player's controls, driven through the same scene and update the window uses.
+namespace blood_spike.overlay_tests
+
+fn draw(s: blood_spike.play.State, mut v: ui.View<blood_spike.play.Msg>) { blood_spike.play.draw(s, "Game", "Core", mut v) }
+fn on(mut s: blood_spike.play.State, move msg: blood_spike.play.Msg, move cmds: ui.Cmds<blood_spike.play.Msg>) -> ui.Cmds<blood_spike.play.Msg> {
+    blood_spike.play.update(mut s, move msg, mut cmds)
+    move cmds
+}
+
+const SECOND: u64 = 1000000000
+
+test "the pointer resting where the window opened shows nothing, and moving it does" {
+    let c = blood_spike.overlay.Controls {}
+    c.track_pointer(.Some((50.0, 300.0)), 720.0, 0)
+    c.track_pointer(.Some((50.0, 300.0)), 720.0, 0)
+    assert !c.visible
+    c.track_pointer(.Some((51.0, 300.0)), 720.0, 0)
+    assert c.visible
+    c.tick(SECOND - 1)
+    assert c.visible
+    c.tick(SECOND)
+    assert !c.visible
+}
+
+test "leaving the window puts the controls away, but only once they were pointed at" {
+    let c = blood_spike.overlay.Controls { visible: true }
+    c.track_pointer(.None, 720.0, 0)
+    assert c.visible
+    c.track_pointer(.Some((50.0, 700.0)), 720.0, 0)
+    c.act(.Toggle { menu: .Speed })
+    c.track_pointer(.None, 720.0, 0)
+    assert !c.visible && c.menu == .Closed
+}
+
+test "the controls stay while the pointer is on a bar or a menu is open" {
+    let c = blood_spike.overlay.Controls {}
+    c.track_pointer(.Some((50.0, 300.0)), 720.0, 0)
+    c.track_pointer(.Some((50.0, 700.0)), 720.0, 0)
+    c.tick(SECOND)
+    assert c.visible
+    c.track_pointer(.Some((50.0, 300.0)), 720.0, SECOND)
+    c.act(.Toggle { menu: .Shader })
+    c.tick(3 * SECOND)
+    assert c.visible
+    c.act(.Toggle { menu: .Shader })
+    c.tick(5 * SECOND)
+    assert !c.visible
+}
+
+test "the bars slide in over a few frames and a message fades out after its time" {
+    let c = blood_spike.overlay.Controls {}
+    let frame = SECOND / 60
+    c.tick(SECOND)
+    assert c.bars == 0.0
+    c.visible = true
+    c.hide_at_ns = 9 * SECOND
+    c.tick(SECOND + frame)
+    assert c.bars > 0.0 && c.bars < 0.2
+    for i in 2..15u64 { c.tick(SECOND + i * frame) }
+    assert c.bars == 1.0
+    c.notify(.Saved { slot: 1 }, 2 * SECOND)
+    c.tick(2 * SECOND)
+    assert c.notice_alpha > 0.0
+    c.tick(5 * SECOND)
+    assert c.notice_alpha == 0.0
+}
+
+test "fast forward remembers the last speed chosen, and raising the volume unmutes" {
+    let c = blood_spike.overlay.Controls {}
+    c.act(.SetSpeed { speed: 4 })
+    c.act(.ToggleFast)
+    assert c.speed == 1
+    c.act(.ToggleFast)
+    assert c.speed == 4
+    c.act(.ToggleMute)
+    assert c.gain() == 0.0
+    c.act(.SetVolume { volume: 0.5 })
+    assert c.gain() == 0.5
+}
+
+test "clicking a button works it once and the keyboard still plays the game" {
+    let s = blood_spike.play.State {}
+    s.controls.visible = true
+    s.controls.bars = 1.0
+    let w = ui.Scene.open<blood_spike.play.Msg>(256, 960.0, 720.0)
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, draw)
+    let pause = ui.key("root").child("bars").child("bottom").child("control-bar").child("playback").child("pause")
+    let .Some(rect) = w.rect_of(pause) else { assert false; return }
+    assert rect.y > 720.0 - 68.0 && rect.y + rect.h < 720.0
+    let x = rect.x + rect.w / 2.0
+    let y = rect.y + rect.h / 2.0
+    w.input_with(mut s, .Down { x, y }, draw, on)
+    w.input_with(mut s, .Up { x, y }, draw, on)
+    assert s.controls.paused
+    let _ = w.step_with(s, mut sh, text, draw)
+    // Enter is Start on the pad; it must not press the button again.
+    w.input_with(mut s, .Key { key: .Enter }, draw, on)
+    assert s.controls.paused && s.pad == 1u32 << 3
+}
+
+test "dragging the volume slider follows the pointer past its ends" {
+    let s = blood_spike.play.State {}
+    s.controls.visible = true
+    s.controls.bars = 1.0
+    let w = ui.Scene.open<blood_spike.play.Msg>(256, 960.0, 720.0)
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let _ = w.step_with(s, mut sh, text, draw)
+    let slider = ui.key("root").child("bars").child("bottom").child("control-bar").child("extras").child("volume")
+    let .Some(rect) = w.rect_of(slider) else { assert false; return }
+    let y = rect.y + rect.h / 2.0
+    w.input_with(mut s, .Down { x: rect.x + rect.w / 2.0, y }, draw, on)
+    assert (s.controls.volume - 0.5).abs() < 0.01
+    let _ = w.step_with(s, mut sh, text, draw)
+    w.input_with(mut s, .Move { x: rect.x - 50.0, y }, draw, on)
+    assert s.controls.volume == 0.0
+    let _ = w.step_with(s, mut sh, text, draw)
+    w.input_with(mut s, .Move { x: rect.x + 500.0, y }, draw, on)
+    assert s.controls.volume == 1.0
+    w.input_with(mut s, .Up { x: rect.x + 500.0, y }, draw, on)
+}

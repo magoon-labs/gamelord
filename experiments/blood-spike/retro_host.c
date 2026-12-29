@@ -38,6 +38,10 @@ static struct {
     bool (*load_game)(const struct retro_game_info *);
     void (*unload_game)(void);
     void (*run)(void);
+    void (*reset)(void);
+    size_t (*serialize_size)(void);
+    bool (*serialize)(void *, size_t);
+    bool (*unserialize)(const void *, size_t);
 
     bool game_loaded;
     bool need_fullpath;
@@ -45,6 +49,7 @@ static struct {
     char rom_path[GL_PATH_MAX];
     char system_dir[GL_PATH_MAX];
     char save_dir[GL_PATH_MAX];
+    char name[128];
 
     unsigned pixel_format;
     struct retro_system_av_info av_info;
@@ -243,9 +248,14 @@ int32_t gl_core_open(const uint8_t *core_path, size_t core_path_len, const uint8
     g.load_game = symbol("retro_load_game");
     g.unload_game = symbol("retro_unload_game");
     g.run = symbol("retro_run");
+    g.reset = symbol("retro_reset");
+    g.serialize_size = symbol("retro_serialize_size");
+    g.serialize = symbol("retro_serialize");
+    g.unserialize = symbol("retro_unserialize");
     if (!set_environment || !set_video_refresh || !set_audio_sample || !set_audio_sample_batch ||
         !set_input_poll || !set_input_state || !g.init || !g.deinit || !g.get_system_info ||
-        !g.get_system_av_info || !g.load_game || !g.unload_game || !g.run) {
+        !g.get_system_av_info || !g.load_game || !g.unload_game || !g.run ||
+        !g.reset || !g.serialize_size || !g.serialize || !g.unserialize) {
         dlclose(g.handle);
         g.handle = NULL;
         return -1;
@@ -263,6 +273,7 @@ int32_t gl_core_open(const uint8_t *core_path, size_t core_path_len, const uint8
     struct retro_system_info info = {0};
     g.get_system_info(&info);
     g.need_fullpath = info.need_fullpath;
+    snprintf(g.name, sizeof g.name, "%s", info.library_name ? info.library_name : "");
     return 0;
 }
 
@@ -307,6 +318,31 @@ int32_t gl_core_load_game(const uint8_t *rom_path, size_t rom_path_len) {
 /* Emulates one frame. Video, audio and input callbacks fire inside this call. */
 void gl_core_run(void) {
     if (g.game_loaded) g.run();
+}
+
+void gl_core_reset(void) {
+    if (g.game_loaded) g.reset();
+}
+
+/* The bytes a save state needs right now, or 0 if the core has none. */
+size_t gl_state_size(void) { return g.game_loaded ? g.serialize_size() : 0; }
+
+/* Writes a save state into `out`. Returns 0 on success. */
+int32_t gl_state_save(uint8_t *out, size_t length) {
+    return g.game_loaded && g.serialize(out, length) ? 0 : -1;
+}
+
+/* Restores a save state. Returns 0 on success. */
+int32_t gl_state_load(const uint8_t *data, size_t length) {
+    return g.game_loaded && g.unserialize(data, length) ? 0 : -1;
+}
+
+/* Copies the core's name (not NUL-terminated). Returns the bytes written. */
+size_t gl_core_name(uint8_t *out, size_t capacity) {
+    size_t length = strlen(g.name);
+    if (length > capacity) length = capacity;
+    memcpy(out, g.name, length);
+    return length;
 }
 
 double gl_core_fps(void) { return g.av_info.timing.fps; }

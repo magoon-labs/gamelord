@@ -8,5 +8,6 @@ pub extern service Gamepads {
     fn open() -> i32 = "gl_pad_open"
     fn poll() = "gl_pad_poll"
     fn state(port: u32) -> u32 = "gl_pad_state"
+    fn count() -> u32 = "gl_pad_count"
     fn close() = "gl_pad_close"
 }

@@ -75,6 +75,13 @@ uint32_t gl_pad_state(uint32_t port) {
     return mask;
 }
 
+/* How many controllers are plugged in and in use. */
+uint32_t gl_pad_count(void) {
+    uint32_t count = 0;
+    for (int port = 0; port < GL_PAD_PORTS; port++) count += pads[port] != NULL;
+    return count;
+}
+
 void gl_pad_close(void) {
     for (int port = 0; port < GL_PAD_PORTS; port++) {
         if (pads[port]) SDL_CloseGamepad(pads[port]);

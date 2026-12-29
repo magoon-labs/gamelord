@@ -1,0 +1,54 @@
+/// Save states on disk, one file per slot. They live apart from the Electron app's save states so
+/// the spike can't overwrite them.
+namespace blood_spike.states
+
+/// The file name in `path` without its folders and extension.
+pub fn stem(path: str) -> str {
+    let parts = path.split("/")
+    let name = parts[parts.len() - 1]
+    let pieces = name.split(".")
+    if pieces.len() < 2 { return name.clone() }
+    let extension = pieces[pieces.len() - 1]
+    name[0..name.len() - extension.len() - 1].clone()
+}
+
+fn file(directory: str, slot: u32) -> str { "$directory/state-$slot.sav" }
+
+/// Saves the running game to `slot`.
+pub fn save(directory: str, slot: u32) -> blood_spike.overlay.Notice needs { std.sys.Fs, blood_spike.Retro } {
+    let size = blood_spike.Retro.state_size().to_u64()
+    if size == 0 { return .SaveFailed { slot } }
+    let data: Vec<u8> = Vec.filled(size, 0)
+    if blood_spike.Retro.state_save(mut data) != 0 { return .SaveFailed { slot } }
+    try {
+        std.sys.Fs.make_dir_all(directory)?
+        std.sys.Fs.write(file(directory, slot), data)?
+        .Saved { slot }
+    } catch {
+        std.sys.IoError { .. } => .SaveFailed { slot }
+    }
+}
+
+/// Restores the game from `slot`.
+pub fn load(directory: str, slot: u32) -> blood_spike.overlay.Notice needs { std.sys.Fs, blood_spike.Retro } {
+    let path = file(directory, slot)
+    try {
+        if !std.sys.Fs.exists(path)? { return .Empty { slot } }
+        let data = std.sys.Fs.read(path)?
+        if blood_spike.Retro.state_load(data.view_of()) == 0 { .Loaded { slot } } else { .LoadFailed { slot } }
+    } catch {
+        std.sys.IoError { .. } => .LoadFailed { slot }
+    }
+}
+
+test "a state folder is named after the ROM" {
+    assert stem("/roms/nes/Super Game (USA).v1.nes") == "Super Game (USA).v1"
+    assert stem("game") == "game"
+}
+
+test "saving without a game running fails and an unused slot is reported as empty" {
+    provide { std.sys.Host, blood_spike.Retro } {
+        assert save("/nonexistent", 3) == .SaveFailed { slot: 3 }
+        assert load("/nonexistent", 3) == .Empty { slot: 3 }
+    }
+}

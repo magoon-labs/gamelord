@@ -10,19 +10,17 @@ pub enum Msg {
     Pad { bit: u32, down: bool }
     /// The window's size, scale or focus changed.
     Window { focused: bool }
-    /// Switch to the next screen shader.
-    NextShader
+    Control { act: blood_spike.overlay.Act }
 }
 
-@derive(Copy)
 pub struct State {
     /// Held joypad buttons, one bit per libretro joypad id.
     pad: u32 = 0
+    controls: blood_spike.overlay.Controls = blood_spike.overlay.Controls {}
     /// When the next emulated frame is due, on the runner's clock.
     next_frame_ns: u64 = 0
     /// The picture's width over its height, allowing for non-square pixels.
     aspect: f32 = 1.3333334
-    shader: blood_spike.shaders.Preset = .Pixel
     focused: bool = false
     /// The uploaded video frame; none until the first upload.
     screen: ui.ImageId = ui.ImageId.none()
@@ -72,17 +70,38 @@ fn fit(window: ui.Size, aspect: f32) -> ui.Size {
     }
 }
 
-fn draw(s: State, mut v: ui.View<Msg>) {
+/// The control a key drives, if any.
+fn shortcut(key: ui.KeyIn, shader: blood_spike.shaders.Preset) -> Option<blood_spike.overlay.Act> {
+    match key {
+        .Space => .Some(.TogglePause)
+        .Tab => .Some(.ToggleFast)
+        .F { n } => match n {
+            1 => .Some(.SetShader { shader: shader.next() })
+            5 => .Some(.Save)
+            9 => .Some(.Load)
+            _ => .None
+        }
+        _ => .None
+    }
+}
+
+fn draw(s: State, title: str, core: str, mut v: ui.View<Msg>) {
     let picture = fit(ui.Size { w: v.width(), h: v.height() }, s.aspect)
     let black = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 1.0)) })
-    v.col("root", ui.Box { h: .Fill, align: .Center, justify: .Center, style: black }) { mut v =>
-        v.image("screen", picture, s.screen)
+    let shader = s.controls.shader
+    v.stack("root", ui.Box { h: .Fill, style: black }) { mut v =>
+        v.col("picture", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.image("screen", picture, s.screen)
+        }
+        blood_spike.overlay.draw(mut v, s.controls, title, core)
     }
     v.on_input { move event =>
         match event.kind {
             .Down { .. } => .Take
-            .Key { key: .F { n }, repeat } => if n == 1 && !repeat { .Send(Msg.NextShader) } else { .Pass }
-            .Key { key, .. } => pad_reply(key, true)
+            .Key { key, repeat } => match shortcut(key, shader) {
+                .Some(act) => if repeat { .Take } else { .Send(Msg.Control { act }) }
+                .None => pad_reply(key, true)
+            }
             .KeyUp { key } => pad_reply(key, false)
             // Letter presses arrive as text; their releases arrive as `KeyUp`.
             .Text { text } => if text.len() == 1 { pad_reply(.Char { ch: text.byte(0).to_u32() }, true) } else { .Pass }
@@ -93,9 +112,13 @@ fn draw(s: State, mut v: ui.View<Msg>) {
 
 fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
-        .Tick => if !s.focused {
-            s.focused = true
-            cmds.focus(ui.key("root"))
+        .Tick => {
+            if !s.focused {
+                s.focused = true
+                cmds.focus(ui.key("root"))
+            }
+            // `next_frame_ns` is the time to within a frame.
+            s.controls.tick(s.next_frame_ns)
         }
         .Pad { bit, down } => {
             let mask = 1u32 << bit
@@ -103,8 +126,19 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         // Key releases stop arriving once the window loses focus.
         .Window { focused } => if !focused { s.pad = 0 }
-        .NextShader => s.shader = s.shader.next()
+        .Control { act } => {
+            s.controls.act(act)
+            if act == .Close { cmds.quit() }
+            // A clicked button takes the keyboard; hand it back to the game.
+            cmds.focus(ui.key("root"))
+        }
     }
+}
+
+/// Scales the first `count` samples by `gain`.
+fn scale(mut samples: Vec<i16>, count: u64, gain: f32) {
+    if gain == 1.0 { return }
+    for i in 0..count { samples[i] = (samples[i].to_f32() * gain).to_i16() }
 }
 
 /// Parses `--name VALUE` from the arguments after the core and ROM paths.
@@ -119,7 +153,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost, blood_spike.Retro, AudioOut, ui.ImageEffectHost, blood_spike.gamepad.Gamepads } {
         let args = std.os.args()
         if args.len() < 2 {
-            std.sys.Stdio.eprintln("usage: play CORE ROM [--shader pixel|crt-geom] [--stop-after N] [--skip N]")
+            std.sys.Stdio.eprintln("usage: play CORE ROM [--shader pixel|crt-geom] [--stop-after N] [--skip N] [--states DIR] [--show-controls speed|shader|bars]")
             return 2
         }
         // Not `--frames`: the Linux window host reads that flag from the process arguments itself.
@@ -140,6 +174,11 @@ pub fn main() -> u8 {
             }
         }
         defer blood_spike.Retro.close()
+        let title = blood_spike.states.stem(args[1])
+        let name: Vec<u8> = Vec.filled(128, 0)
+        let name_length = blood_spike.Retro.name(mut name).to_u64()
+        let core = std.text.from_utf8_slice(name.view_of()[0..name_length]) ?? ""
+        let states = option(args, "--states") ?? "${std.sys.Env.var("HOME") ?? "."}/.local/state/gamelord-blood/$title"
 
         let frame_ns = (1000000000.0 / blood_spike.Retro.fps()).to_u64()
         let pixels: Vec<u8> = Vec.filled(1024 * 1024 * 4, 0)
@@ -160,7 +199,16 @@ pub fn main() -> u8 {
 
         let runner = ui.app.Runner.open<ui.app.Main, Msg>()
         defer runner.close()
-        let state = State { aspect: blood_spike.Retro.aspect().to_f32(), shader }
+        let controls = blood_spike.overlay.Controls { shader }
+        // Holds the controls open, to look at them without a pointer.
+        if option(args, "--show-controls") is .Some(what) {
+            controls.visible = true
+            controls.bars = 1.0
+            controls.menu_alpha = 1.0
+            controls.hide_at_ns = std.u64.MAX
+            controls.menu = match what { "speed" => .Speed, "shader" => .Shader, _ => .Closed }
+        }
+        let state = State { aspect: blood_spike.Retro.aspect().to_f32(), controls }
         let applied: Option<blood_spike.shaders.Preset> = .None
         let frames: u64 = 0
         let late: u64 = 0
@@ -177,7 +225,7 @@ pub fn main() -> u8 {
                 shell.on_change { info => Msg.Window { focused: info.focused } }
                 shell.at("frame", s.next_frame_ns, Msg.Tick)
             },
-            { _id, s, mut v => draw(s, mut v) },
+            { _id, s, mut v => draw(s, title, core, mut v) },
             { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) },
         ) {
             let now = runner.now_ns()
@@ -191,17 +239,39 @@ pub fn main() -> u8 {
             state.next_frame_ns = if lateness > frame_ns * 4 { now + frame_ns } else { state.next_frame_ns + frame_ns }
 
             // Controllers report whether or not the window is in front; only play when it is.
-            let focused = if runner.window(ui.app.MAIN) is .Some(info) { info.focused } else { false }
+            let window = runner.window(ui.app.MAIN)
+            let focused = if window is .Some(info) { info.focused } else { false }
             blood_spike.gamepad.Gamepads.poll()
             for port in 0..blood_spike.gamepad.PORTS {
                 let pad = if focused { blood_spike.gamepad.Gamepads.state(port) } else { 0 }
                 blood_spike.Retro.input_set(port, if port == 0 { pad | state.pad } else { pad })
             }
-            blood_spike.Retro.run()
+            // Sampled here because a message for every pointer move would draw, and wait for the
+            // display, between emulated frames.
+            state.controls.track_pointer(runner.pointer(ui.app.MAIN), if window is .Some(info) { info.h } else { 0.0 }, now)
+            state.controls.controllers = blood_spike.gamepad.Gamepads.count()
+            let cursor: ui.PointerCursor = if state.controls.visible { .Default } else { .Hidden }
+            let _ = runner.with_window(ui.app.MAIN) { mut window => let _ = window.set_cursor(cursor) }
+            let slot = state.controls.slot
+            match state.controls.request {
+                .None => {}
+                .Reset => blood_spike.Retro.reset()
+                .Save => state.controls.notify(blood_spike.states.save(states, slot), now)
+                .Load => state.controls.notify(blood_spike.states.load(states, slot), now)
+            }
+            state.controls.request = .None
             frames += 1
+            if frame_limit > 0 && frames >= frame_limit { runner.request_quit() }
+            runner.invalidate(ui.app.MAIN)
+            if state.controls.paused { continue }
+            for _ in 0..state.controls.speed { blood_spike.Retro.run() }
             loop {
                 let drained = blood_spike.Retro.audio_drain(mut samples).to_u64()
-                AudioOut.write(samples.view_of()[0..drained])
+                // Sound only makes sense at normal speed, as in the Electron app.
+                if state.controls.speed == 1 {
+                    scale(mut samples, drained, state.controls.gain())
+                    AudioOut.write(samples.view_of()[0..drained])
+                }
                 if drained < samples.len() { break }
             }
             let delay = AudioOut.delay()
@@ -216,12 +286,12 @@ pub fn main() -> u8 {
                 let _ = runner.with_window(ui.app.MAIN) { mut window =>
                     state.screen = window.replace_image(state.screen, pixels.view_of()[0..width * height * 4], width, height)
                 }
-                if !state.screen.is_none() && applied != .Some(state.shader) {
-                    applied = .Some(state.shader)
-                    let source = state.shader.source()
+                if !state.screen.is_none() && applied != .Some(state.controls.shader) {
+                    applied = .Some(state.controls.shader)
+                    let source = state.controls.shader.source()
                     let _ = runner.with_window(ui.app.MAIN) { mut window =>
                         if !window.set_image_effect(state.screen, source) {
-                            std.sys.Stdio.eprintln("error: this Blood can't run the ${state.shader} shader")
+                            std.sys.Stdio.eprintln("error: this Blood can't run the ${state.controls.shader} shader")
                         }
                     }
                 }
@@ -229,11 +299,6 @@ pub fn main() -> u8 {
                 upload_ns += took
                 if took > worst_upload_ns { worst_upload_ns = took }
                 if !state.screen.is_none() { uploads += 1 }
-                runner.invalidate(ui.app.MAIN)
-            }
-
-            if frame_limit > 0 && frames >= frame_limit {
-                runner.request_quit()
             }
         }
 
