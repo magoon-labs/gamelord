@@ -27,6 +27,8 @@ export interface Game {
   playTime?: number;
   /** Community rating on a 0–1 scale, when known. */
   rating?: number;
+  /** Release date string from metadata (e.g. `"1991-06-23"`), when known. */
+  releaseDate?: string;
   romPath: string;
   /** Machine-readable system identifier (e.g. "snes", "nes"). Used for launch. */
   systemId?: string;
