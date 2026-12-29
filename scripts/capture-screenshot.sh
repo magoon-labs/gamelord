@@ -12,7 +12,7 @@
 #     resolved from there, so the script works from any directory)
 #
 # Output: saves a JPEG screenshot (quality 80) and prints the path to stdout.
-# JPEG keeps file size under GitHub's camo proxy limit (~5MB).
+# JPEG keeps uploads to GitHub small.
 
 set -euo pipefail
 
