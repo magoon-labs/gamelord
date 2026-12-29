@@ -8,7 +8,7 @@ import {
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu";
 import { cn } from "../utils";
-import { MoreVertical, Heart, Disc2 } from "lucide-react";
+import { MoreVertical, Heart, Disc2, Star } from "lucide-react";
 import { TVStatic } from "./TVStatic";
 import { useArtworkSyncPhase, type ArtworkSyncStore } from "../hooks/useArtworkSyncStore";
 import { useEdgeAwareHover } from "../hooks/useEdgeAwareHover";
@@ -272,6 +272,31 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
                   {game.discTotal != null
                     ? `Disc ${game.discNumber}/${game.discTotal}`
                     : `Disc ${game.discNumber}`}
+                </span>
+              </div>
+            )}
+
+            {/* Community rating — bottom-right pill, mirroring the disc badge.
+              Hidden entirely when the rating is unknown so cards stay uncluttered. */}
+            {game.rating != null && (
+              <div className="absolute bottom-2 right-2 pointer-events-none z-10 animate-card-enter">
+                <span
+                  aria-label={`Rated ${(Math.min(1, Math.max(0, game.rating)) * 5).toFixed(1)} out of 5`}
+                  className="inline-flex items-center gap-0.5 rounded-full bg-black/60 px-2 py-0.5 leading-none"
+                  role="img"
+                >
+                  {[0, 1, 2, 3, 4].map((i) => (
+                    <Star
+                      aria-hidden="true"
+                      className={cn(
+                        "h-2.5 w-2.5 shrink-0",
+                        i < Math.round(Math.min(1, Math.max(0, game.rating ?? 0)) * 5)
+                          ? "fill-amber-400 text-amber-400"
+                          : "text-white/40",
+                      )}
+                      key={i}
+                    />
+                  ))}
                 </span>
               </div>
             )}
