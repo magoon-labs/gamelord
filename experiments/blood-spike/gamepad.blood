@@ -1,0 +1,12 @@
+/// Gamepad input through the SDL3 shim in `gamepad.c`.
+namespace blood_spike.gamepad
+
+/// How many controllers can play at once.
+pub const PORTS: u32 = 4
+
+pub extern service Gamepads {
+    fn open() -> i32 = "gl_pad_open"
+    fn poll() = "gl_pad_poll"
+    fn state(port: u32) -> u32 = "gl_pad_state"
+    fn close() = "gl_pad_close"
+}
