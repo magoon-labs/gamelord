@@ -6,6 +6,6 @@ Package {
     ffi: Ffi {
         symbols: ["gl_*"]
         common: Link { c_sources: ["retro_host.c"] }
-        linux: Link { libs: ["dl"] }
+        linux: Link { c_sources: ["audio_out.c"], libs: ["dl", "asound"] }
     }
 }

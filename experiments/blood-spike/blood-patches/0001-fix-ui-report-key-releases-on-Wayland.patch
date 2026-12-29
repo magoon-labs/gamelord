@@ -1,0 +1,118 @@
+From 7238663e4cf849a1b657adcb932b4f455e38433a Mon Sep 17 00:00:00 2001
+From: GameLord <noreply@github.com>
+Date: Mon, 28 Dec 2026 21:05:31 -0500
+Subject: [PATCH] fix(ui): report key releases on Wayland
+
+The Linux shell never pushed UI_EV_KEY_UP, so View.on_input saw presses
+without releases. macOS and Windows already send it. X11 is unchanged: its
+auto-repeat sends a release before every repeat, which needs filtering.
+---
+ pkg/ui/linux/shell_linux.c     | 21 +++++++++++++++++++++
+ pkg/ui/linux/shell_linux.h     |  1 +
+ pkg/ui/linux/wayland_linux.c   |  5 +++--
+ pkg/ui/linux_shell_tests.blood | 23 ++++++++++++++++++++++-
+ 4 files changed, 47 insertions(+), 3 deletions(-)
+
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index cc4cc5b..cad849b 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -868,6 +868,27 @@ UI_LINUX_INTERNAL void key_down(LinuxShell *s, uint32_t key) {
+     key_down_repeat(s, key, false);
+ }
+ 
++// One released key as the UI_EV_KEY_UP the Mac host would send for it: the named key, or the
++// character the key types with no modifiers, so a release pairs with its press when Shift changes
++// in between.
++UI_LINUX_INTERNAL void key_up(LinuxShell *s, uint32_t key) {
++    if (!s->xkb_st) return;
++    int32_t code = named_key_code(xkb_state_key_get_one_sym(s->xkb_st, key));
++    struct xkb_keymap *map = code == 0 ? xkb_state_get_keymap(s->xkb_st) : NULL;
++    if (map) {
++        const xkb_keysym_t *syms = NULL;
++        xkb_layout_index_t lay = xkb_state_key_get_layout(s->xkb_st, key);
++        if (lay != XKB_LAYOUT_INVALID
++            && xkb_keymap_key_get_syms_by_level(map, key, lay, 0u, &syms) == 1 && syms) {
++            uint32_t ch = xkb_keysym_to_utf32(syms[0]);
++            if (ch >= 'A' && ch <= 'Z') ch += 32u;
++            if (linux_is_chord_scalar(ch)) code = (int32_t)ch;
++        }
++    }
++    if (code == 0) return;
++    push(s, (HostEvent){ .kind = UI_EV_KEY_UP, .mods = xkb_mods(s->xkb_st), .a = code, .b = (int32_t)key, .t_ns = mono_ns() });
++}
++
+ #ifdef UI_LINUX_SHELL_UNITY
+ #include "wayland_linux.c"
+ #include "x11_linux.c"
+diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
+index 9d5ceaf..1315399 100644
+--- a/pkg/ui/linux/shell_linux.h
++++ b/pkg/ui/linux/shell_linux.h
+@@ -319,6 +319,7 @@ UI_LINUX_INTERNAL void     ui_linux_end_borrow_shell(uint64_t handle);
+ UI_LINUX_INTERNAL uint32_t xkb_mods(struct xkb_state *st);
+ UI_LINUX_INTERNAL void     compose_reset(LinuxShell *s);
+ UI_LINUX_INTERNAL void     key_down(LinuxShell *s, uint32_t key);
++UI_LINUX_INTERNAL void     key_up(LinuxShell *s, uint32_t key);
+ UI_LINUX_INTERNAL void     key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint32_t text_ch, bool is_repeat);
+ UI_LINUX_INTERNAL void     key_down_repeat(LinuxShell *s, uint32_t key, bool is_repeat);
+ #if UI_LINUX_HAS_TEXT_INPUT
+diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
+index 669619c..b946e47 100644
+--- a/pkg/ui/linux/wayland_linux.c
++++ b/pkg/ui/linux/wayland_linux.c
+@@ -784,8 +784,9 @@ static void kbd_key(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t t, ui
+             s->rep_key = kc;
+             s->rep_next_ns = mono_ns() + (uint64_t)s->rep_delay_ms * 1000000uLL;
+         }
+-    } else if (s->rep_active && s->rep_key == kc) {
+-        s->rep_active = false;
++    } else {
++        if (s->rep_active && s->rep_key == kc) s->rep_active = false;
++        if (state == WL_KEYBOARD_KEY_STATE_RELEASED) key_up(s, kc);
+     }
+ }
+ static void kbd_mods(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t dep, uint32_t lat, uint32_t lock, uint32_t grp) {
+diff --git a/pkg/ui/linux_shell_tests.blood b/pkg/ui/linux_shell_tests.blood
+index de3cb0a..7fa568d 100644
+--- a/pkg/ui/linux_shell_tests.blood
++++ b/pkg/ui/linux_shell_tests.blood
+@@ -5178,6 +5178,25 @@ int main(void) {
+         || g_events[0].a != UI_KEY_F11 || g_events[0].mods != (MOD_SHIFT | UI_MOD_REPEAT)) {
+         return 43;
+     }
++    reset_events();
++
++    // A release reports the named key, or the unshifted character, so it pairs with its press.
++    set_key(&st, XKB_KEY_Return, 0u, 0u);
++    key_up(&s, 36u);
++    if (g_event_count != 1 || g_events[0].kind != UI_EV_KEY_UP || g_events[0].a != 13) return 60;
++    reset_events();
++    struct xkb_keymap up_map = { .level0_count = 1, .level0 = 'z' };
++    st.map = &up_map;
++    set_key(&st, 'Z', 'Z', MOD_SHIFT);
++    key_up(&s, 52u);
++    if (g_event_count != 1 || g_events[0].kind != UI_EV_KEY_UP || g_events[0].a != 'z'
++        || g_events[0].mods != MOD_SHIFT) return 61;
++    reset_events();
++    st.map = NULL;
++    // A key with no name and no character (a bare modifier) reports nothing.
++    set_key(&st, XKB_KEY_NoSymbol, 0u, 0u);
++    key_up(&s, 50u);
++    if (g_event_count != 0) return 62;
+ 
+     // Unconditional check of key_down_repeat level-0 fallback and Shift-consumed guard.
+     struct {
+@@ -6489,9 +6508,11 @@ static void send_keymap(const char *bytes, size_t len, uint32_t size) {
+ static void types(int32_t ch) {
+     kbd_key(&s, NULL, 0, 0, 16, WL_KEYBOARD_KEY_STATE_PRESSED);
+     kbd_key(&s, NULL, 0, 0, 16, WL_KEYBOARD_KEY_STATE_RELEASED);
+-    assert(s.tail - s.head == 1u);
++    assert(s.tail - s.head == 2u);
+     HostEvent ev = s.inbox[s.head++];
+     assert(ev.kind == EV_TEXT && ev.b == ch);
++    HostEvent up = s.inbox[s.head++];
++    assert(up.kind == UI_EV_KEY_UP && up.a == ch);
+ }
+ 
+ static void accepted(const char *bytes, size_t len, int32_t ch) {

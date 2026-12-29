@@ -8,6 +8,8 @@ pub enum Msg {
     Tick
     /// A joypad button (libretro `RETRO_DEVICE_ID_JOYPAD_*` bit index) was pressed or released.
     Pad { bit: u32, down: bool }
+    /// The window's size, scale or focus changed.
+    Window { focused: bool }
 }
 
 @derive(Copy)
@@ -24,6 +26,17 @@ pub struct State {
 }
 
 const SCALE: f32 = 3.0
+const AUDIO_LATENCY_US: u32 = 64000
+
+/// The ALSA output in `audio_out.c`.
+extern service AudioOut {
+    fn open(sample_rate: u32, latency_us: u32) -> i32 = "gl_audio_out_open"
+    fn write(samples: [i16]) = "gl_audio_out_write"
+    fn delay() -> u32 = "gl_audio_out_delay"
+    fn underruns() -> u64 = "gl_audio_out_underruns"
+    fn dropped() -> u64 = "gl_audio_out_dropped"
+    fn close() = "gl_audio_out_close"
+}
 
 /// The libretro joypad bit a key drives, if any.
 fn pad_bit(key: ui.KeyIn) -> Option<u32> {
@@ -35,7 +48,7 @@ fn pad_bit(key: ui.KeyIn) -> Option<u32> {
         .Enter => .Some(3)
         .Backspace => .Some(2)
         // 'z' is B and 'x' is A.
-        .Char { ch } => if ch == 122u32 { .Some(0) } else if ch == 120u32 { .Some(8) } else { .None }
+        .Char { ch } => if ch == 122u32 || ch == 90u32 { .Some(0) } else if ch == 120u32 || ch == 88u32 { .Some(8) } else { .None }
         _ => .None
     }
 }
@@ -56,6 +69,8 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             .Down { .. } => .Take
             .Key { key, .. } => pad_reply(key, true)
             .KeyUp { key } => pad_reply(key, false)
+            // Letter presses arrive as text; their releases arrive as `KeyUp`.
+            .Text { text } => if text.len() == 1 { pad_reply(.Char { ch: text.byte(0).to_u32() }, true) } else { .Pass }
             _ => .Pass
         }
     }
@@ -71,6 +86,8 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let mask = 1u32 << bit
             s.pad = if down { s.pad | mask } else { s.pad & ~mask }
         }
+        // Key releases stop arriving once the window loses focus.
+        .Window { focused } => if !focused { s.pad = 0 }
     }
 }
 
@@ -83,7 +100,7 @@ fn option(args: Vec<str>, name: str) -> Option<str> {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, blood_spike.Retro } {
+    provide { std.sys.Host, ui.WindowHost, blood_spike.Retro, AudioOut } {
         let args = std.os.args()
         if args.len() < 2 {
             std.sys.Stdio.eprintln("usage: play CORE ROM [--stop-after N] [--skip N]")
@@ -108,6 +125,13 @@ pub fn main() -> u8 {
         let samples: Vec<i16> = Vec.filled(4096, 0)
 
         for _ in 0..skip { blood_spike.Retro.run() }
+        while blood_spike.Retro.audio_drain(mut samples).to_u64() > 0 {}
+
+        let audio_error = AudioOut.open(blood_spike.Retro.sample_rate().to_u32(), AUDIO_LATENCY_US)
+        if audio_error != 0 { std.sys.Stdio.eprintln("warning: no sound, ALSA error $audio_error") }
+        defer AudioOut.close()
+        let min_delay: u32 = std.u32.MAX
+        let max_delay: u32 = 0
 
         let runner = ui.app.Runner.open<ui.app.Main, Msg>()
         defer runner.close()
@@ -124,6 +148,7 @@ pub fn main() -> u8 {
             mut state,
             { s, mut shell =>
                 shell.window(ui.app.MAIN, "GameLord (Blood spike)", s.width * SCALE, s.height * SCALE)
+                shell.on_change { info => Msg.Window { focused: info.focused } }
                 shell.at("frame", s.next_frame_ns, Msg.Tick)
             },
             { _id, s, mut v => draw(s, mut v) },
@@ -142,8 +167,14 @@ pub fn main() -> u8 {
             blood_spike.Retro.input_set(0, state.pad)
             blood_spike.Retro.run()
             frames += 1
-            // No audio device yet: drain the queue so it doesn't back up.
-            while blood_spike.Retro.audio_drain(mut samples).to_u64() == samples.len() {}
+            loop {
+                let drained = blood_spike.Retro.audio_drain(mut samples).to_u64()
+                AudioOut.write(samples.view_of()[0..drained])
+                if drained < samples.len() { break }
+            }
+            let delay = AudioOut.delay()
+            if delay < min_delay { min_delay = delay }
+            if delay > max_delay { max_delay = delay }
 
             let width = blood_spike.Retro.frame_width().to_u64()
             let height = blood_spike.Retro.frame_height().to_u64()
@@ -171,6 +202,7 @@ pub fn main() -> u8 {
         if frame_limit > 0 && frames < frame_limit { std.sys.Stdio.eprintln("window closed before --stop-after was reached") }
         let mean_upload_us = upload_ns / std.num.max(uploads, 1) / 1000
         std.sys.Stdio.eprintln("upload: mean $mean_upload_us us, worst ${worst_upload_ns / 1000} us")
+        std.sys.Stdio.eprintln("audio: ${AudioOut.underruns()} underruns, ${AudioOut.dropped()} frames dropped, queue $min_delay to $max_delay frames")
         std.sys.Stdio.eprintln("$frames frames ($uploads uploaded) in $elapsed_ms ms; $late late by >25% of a frame; worst ${worst_late_ns / 1000} us")
         0
     }
@@ -190,4 +222,13 @@ test "releasing one button keeps the others held" {
     assert state.pad == 129
     update(mut state, Msg.Pad { bit: 7, down: false }, mut cmds)
     assert state.pad == 1
+}
+
+test "losing window focus releases every button" {
+    let state = State { pad: 129 }
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut state, Msg.Window { focused: true }, mut cmds)
+    assert state.pad == 129
+    update(mut state, Msg.Window { focused: false }, mut cmds)
+    assert state.pad == 0
 }
