@@ -12,8 +12,10 @@ import { MoreVertical, Heart, Disc2 } from "lucide-react";
 import { TVStatic } from "./TVStatic";
 import { useArtworkSyncPhase, type ArtworkSyncStore } from "../hooks/useArtworkSyncStore";
 import { useEdgeAwareHover } from "../hooks/useEdgeAwareHover";
+import type { CompletionStatus } from "../utils/completionStatusFilter";
 
 export interface Game {
+  completionStatus?: CompletionStatus;
   coverArt?: string;
   /** Width/height ratio of cover art (e.g. 0.714). Used for dynamic card sizing. */
   coverArtAspectRatio?: number;

@@ -4,6 +4,7 @@ import { Input } from "./ui/input";
 import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
 import { GenreFilterSelect } from "./GenreFilterSelect";
+import { CompletionStatusFilterSelect } from "./CompletionStatusFilterSelect";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { Search, Filter, Grid, List, Heart, Disc2 } from "lucide-react";
 import { cn } from "../utils";
@@ -52,6 +53,12 @@ import { modifierKey } from "../hooks/usePlatform";
 import { ROW_HEIGHT, MOSAIC_GAP, computeCardWidth } from "../utils/mosaicGrid";
 import { computeRowLayout } from "../utils/mosaicLayout";
 import { ALL_GENRES, filterByGenre, getGenres } from "../utils/genreFilter";
+import {
+  ALL_COMPLETION_STATUSES,
+  filterByCompletionStatus,
+  getCompletionStatusLabel,
+  type CompletionStatus,
+} from "../utils/completionStatusFilter";
 import { searchByTitle } from "../utils/titleSearch";
 
 /** Threshold: lists larger than this use virtualized rendering. */
@@ -141,6 +148,8 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedPlatform, setSelectedPlatform] = useState<string>("all");
   const [selectedGenre, setSelectedGenre] = useState<string>(ALL_GENRES);
+  const [selectedCompletionStatus, setSelectedCompletionStatus] =
+    useState<string>(ALL_COMPLETION_STATUSES);
   const [sortBy, setSortBy] = useState<SortBy>("title");
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
@@ -168,6 +177,9 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
 
     // Genre filter
     filtered = filterByGenre(filtered, selectedGenre);
+
+    // Completion status filter
+    filtered = filterByCompletionStatus(filtered, selectedCompletionStatus);
 
     // Favorites filter
     if (showFavoritesOnly) {
@@ -244,7 +256,7 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
     }
 
     return filtered;
-  }, [games, selectedPlatform, selectedGenre, sortBy, showFavoritesOnly]);
+  }, [games, selectedPlatform, selectedGenre, selectedCompletionStatus, sortBy, showFavoritesOnly]);
 
   // Fuzzy title search: best match first, ties keep the selected sort.
   const filteredGames = useMemo(
@@ -405,7 +417,7 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
   const [enterGeneration, setEnterGeneration] = useState(0);
 
   useEffect(() => {
-    const filterKey = `${searchQuery}|${selectedPlatform}|${selectedGenre}|${sortBy}|${showFavoritesOnly}`;
+    const filterKey = `${searchQuery}|${selectedPlatform}|${selectedGenre}|${selectedCompletionStatus}|${sortBy}|${showFavoritesOnly}`;
     if (filterKey !== prevFilterKeyRef.current) {
       const isInitial = prevFilterKeyRef.current === "";
       prevFilterKeyRef.current = filterKey;
@@ -418,6 +430,7 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
     searchQuery,
     selectedPlatform,
     selectedGenre,
+    selectedCompletionStatus,
     sortBy,
     showFavoritesOnly,
     isLargeList,
@@ -509,6 +522,11 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
               value={selectedGenre}
             />
 
+            <CompletionStatusFilterSelect
+              onValueChange={setSelectedCompletionStatus}
+              value={selectedCompletionStatus}
+            />
+
             <Select onValueChange={(value) => setSortBy(value as SortBy)} value={sortBy}>
               <SelectTrigger className="w-[140px]">
                 <SelectValue placeholder="Sort by" />
@@ -577,6 +595,15 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
                 variant="secondary"
               >
                 {selectedGenre} ✕
+              </Badge>
+            )}
+            {selectedCompletionStatus !== ALL_COMPLETION_STATUSES && (
+              <Badge
+                className="cursor-pointer"
+                onClick={() => setSelectedCompletionStatus(ALL_COMPLETION_STATUSES)}
+                variant="secondary"
+              >
+                {getCompletionStatusLabel(selectedCompletionStatus as CompletionStatus)} ✕
               </Badge>
             )}
             {showFavoritesOnly && (

@@ -52,3 +52,10 @@ export { isMacPlatform, modifierKey } from "./hooks/usePlatform";
 
 // Utils
 export * from "./utils";
+export {
+  ALL_COMPLETION_STATUSES,
+  COMPLETION_STATUS_OPTIONS,
+  filterByCompletionStatus,
+  getCompletionStatusLabel,
+  type CompletionStatus,
+} from "./utils/completionStatusFilter";

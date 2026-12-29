@@ -8,6 +8,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
   Button,
+  COMPLETION_STATUS_OPTIONS,
   UpdateNotification,
   Game as UiGame,
   cn,
@@ -17,7 +18,17 @@ import {
   type UpdateProgress,
 } from "@gamelord/ui";
 import { useSfx } from "./hooks/useSfx";
-import { AlertTriangle, Cpu, Heart, ImageDown, Settings, SunMoon, Moon, Sun } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  Cpu,
+  Heart,
+  ImageDown,
+  Settings,
+  SunMoon,
+  Moon,
+  Sun,
+} from "lucide-react";
 import { DevAgentation } from "./components/DevAgentation";
 import { DevBranchBadge } from "./components/DevBranchBadge";
 import { LibraryView } from "./components/LibraryView";
@@ -476,6 +487,16 @@ function App() {
             api.library.updateGame(game.id, { favorite: !game.favorite });
           },
         },
+        ...COMPLETION_STATUS_OPTIONS.map((option) => {
+          const isActive = (game.completionStatus ?? "not_started") === option.value;
+          return {
+            label: `Status: ${option.label}`,
+            icon: <Check className={cn("h-4 w-4", !isActive && "opacity-0")} />,
+            onClick: () => {
+              api.library.updateGame(game.id, { completionStatus: option.value });
+            },
+          };
+        }),
         {
           label: "Change Core",
           icon: <Cpu className="h-4 w-4" />,
