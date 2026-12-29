@@ -33,7 +33,7 @@ Only ask the user for media when the state can't be reproduced in a preview serv
 
 For Electron UI changes, use `agent-browser` against the running app as documented in `agent-browser.md`. Capture screenshots for meaningful visual states.
 
-**Attach a demo video to UI PRs that change motion, animation, or interaction** (anything a still image can't show). Record it with the demo recorder (`node scripts/record-demo.mjs <scenario> /tmp/<name>.mp4`; see "Demo videos" in `agent-browser.md`), using a scenario that walks through the changed behavior. Upload the MP4 with `scripts/upload-screenshot.sh` and link it in the PR body under `Screenshots / Video`.
+**Attach a demo video to UI PRs that change motion, animation, or interaction** (anything a still image can't show). Record it with the demo recorder (`node scripts/record-demo.mjs <scenario> /tmp/<name>.mp4`; see "Demo videos" in `agent-browser.md`), using a scenario that walks through the changed behavior. Upload the MP4 with `gh pr edit --attach` and put it in the PR body under `Screenshots / Video`.
 
 After capturing screenshots, upload them to Vercel Blob using `scripts/upload-screenshot.sh` and embed the returned URL in the PR body. The script requires `BLOB_READ_WRITE_TOKEN` — source it from `apps/desktop/.env` before calling. See `screenshot-hosting.md` for the full workflow (includes both Storybook and app capture methods).
 
