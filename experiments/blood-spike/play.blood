@@ -1,0 +1,193 @@
+/// Windowed player: runs a core and shows its video in a `pkg/ui` window with keyboard input.
+/// Step 2 of the Blood port spike.
+namespace blood_spike.play
+
+@derive(Copy, Eq)
+pub enum Msg {
+    /// The next emulated frame is due.
+    Tick
+    /// A joypad button (libretro `RETRO_DEVICE_ID_JOYPAD_*` bit index) was pressed or released.
+    Pad { bit: u32, down: bool }
+}
+
+@derive(Copy)
+pub struct State {
+    /// Held joypad buttons, one bit per libretro joypad id.
+    pad: u32 = 0
+    /// When the next emulated frame is due, on the runner's clock.
+    next_frame_ns: u64 = 0
+    width: f32 = 256.0
+    height: f32 = 240.0
+    focused: bool = false
+    /// The uploaded video frame; none until the first upload.
+    screen: ui.ImageId = ui.ImageId.none()
+}
+
+const SCALE: f32 = 3.0
+
+/// The libretro joypad bit a key drives, if any.
+fn pad_bit(key: ui.KeyIn) -> Option<u32> {
+    match key {
+        .Up => .Some(4)
+        .Down => .Some(5)
+        .Left => .Some(6)
+        .Right => .Some(7)
+        .Enter => .Some(3)
+        .Backspace => .Some(2)
+        // 'z' is B and 'x' is A.
+        .Char { ch } => if ch == 122u32 { .Some(0) } else if ch == 120u32 { .Some(8) } else { .None }
+        _ => .None
+    }
+}
+
+fn pad_reply(key: ui.KeyIn, down: bool) -> ui.Reply<Msg> {
+    match pad_bit(key) {
+        .Some(bit) => .Send(Msg.Pad { bit, down })
+        .None => .Pass
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { h: .Fill }) { mut v =>
+        v.image("screen", ui.Size { w: s.width * SCALE, h: s.height * SCALE }, s.screen)
+    }
+    v.on_input { move event =>
+        match event.kind {
+            .Down { .. } => .Take
+            .Key { key, .. } => pad_reply(key, true)
+            .KeyUp { key } => pad_reply(key, false)
+            _ => .Pass
+        }
+    }
+}
+
+fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Tick => if !s.focused {
+            s.focused = true
+            cmds.focus(ui.key("root"))
+        }
+        .Pad { bit, down } => {
+            let mask = 1u32 << bit
+            s.pad = if down { s.pad | mask } else { s.pad & ~mask }
+        }
+    }
+}
+
+/// Parses `--name VALUE` from the arguments after the core and ROM paths.
+fn option(args: Vec<str>, name: str) -> Option<str> {
+    for i in 2..args.len() {
+        if args[i] == name && i + 1 < args.len() { return .Some(args[i + 1].clone()) }
+    }
+    .None
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, blood_spike.Retro } {
+        let args = std.os.args()
+        if args.len() < 2 {
+            std.sys.Stdio.eprintln("usage: play CORE ROM [--stop-after N] [--skip N]")
+            return 2
+        }
+        // Not `--frames`: the Linux window host reads that flag from the process arguments itself.
+        let frame_limit = std.num.parse_u64(option(args, "--stop-after") ?? "0") ?? 0
+        // Frames to emulate before the window opens, to get past boot screens.
+        let skip = std.num.parse_u64(option(args, "--skip") ?? "0") ?? 0
+        try {
+            blood_spike.start(blood_spike.Launch { core_path: args[0].clone(), rom_path: args[1].clone() })?
+        } catch {
+            blood_spike.CoreError { message } => {
+                std.sys.Stdio.eprintln("error: $message")
+                return 1
+            }
+        }
+        defer blood_spike.Retro.close()
+
+        let frame_ns = (1000000000.0 / blood_spike.Retro.fps()).to_u64()
+        let pixels: Vec<u8> = Vec.filled(1024 * 1024 * 4, 0)
+        let samples: Vec<i16> = Vec.filled(4096, 0)
+
+        for _ in 0..skip { blood_spike.Retro.run() }
+
+        let runner = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer runner.close()
+        let state = State {}
+        let frames: u64 = 0
+        let late: u64 = 0
+        let worst_late_ns: u64 = 0
+        let uploads: u64 = 0
+        let upload_ns: u64 = 0
+        let worst_upload_ns: u64 = 0
+        let started_ns = std.perf.now_ns()
+
+        while runner.next(
+            mut state,
+            { s, mut shell =>
+                shell.window(ui.app.MAIN, "GameLord (Blood spike)", s.width * SCALE, s.height * SCALE)
+                shell.at("frame", s.next_frame_ns, Msg.Tick)
+            },
+            { _id, s, mut v => draw(s, mut v) },
+            { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) },
+        ) {
+            let now = runner.now_ns()
+            // The runner's clock reads 0 until the host has been sampled once.
+            if state.next_frame_ns == 0 { state.next_frame_ns = now }
+            if now < state.next_frame_ns { continue }
+            let lateness = now - state.next_frame_ns
+            if lateness > frame_ns / 4 { late += 1 }
+            if lateness > worst_late_ns { worst_late_ns = lateness }
+            // After a long stall, resynchronize instead of fast-forwarding to catch up.
+            state.next_frame_ns = if lateness > frame_ns * 4 { now + frame_ns } else { state.next_frame_ns + frame_ns }
+
+            blood_spike.Retro.input_set(0, state.pad)
+            blood_spike.Retro.run()
+            frames += 1
+            // No audio device yet: drain the queue so it doesn't back up.
+            while blood_spike.Retro.audio_drain(mut samples).to_u64() == samples.len() {}
+
+            let width = blood_spike.Retro.frame_width().to_u64()
+            let height = blood_spike.Retro.frame_height().to_u64()
+            if blood_spike.Retro.frame_copy(mut pixels).to_u64() > 0 {
+                state.width = width.to_f32()
+                state.height = height.to_f32()
+                // `upload_external` is a stub on Linux in Blood 0.0.26, so replace a regular image.
+                let upload_started = std.perf.now_ns()
+                let _ = runner.with_window(ui.app.MAIN) { mut window =>
+                    state.screen = window.replace_image(state.screen, pixels.view_of()[0..width * height * 4], width, height)
+                }
+                let took = std.perf.now_ns() - upload_started
+                upload_ns += took
+                if took > worst_upload_ns { worst_upload_ns = took }
+                if !state.screen.is_none() { uploads += 1 }
+                runner.invalidate(ui.app.MAIN)
+            }
+
+            if frame_limit > 0 && frames >= frame_limit {
+                runner.request_quit()
+            }
+        }
+
+        let elapsed_ms = (std.perf.now_ns() - started_ns) / 1000000
+        if frame_limit > 0 && frames < frame_limit { std.sys.Stdio.eprintln("window closed before --stop-after was reached") }
+        let mean_upload_us = upload_ns / std.num.max(uploads, 1) / 1000
+        std.sys.Stdio.eprintln("upload: mean $mean_upload_us us, worst ${worst_upload_ns / 1000} us")
+        std.sys.Stdio.eprintln("$frames frames ($uploads uploaded) in $elapsed_ms ms; $late late by >25% of a frame; worst ${worst_late_ns / 1000} us")
+        0
+    }
+}
+
+test "keys that are not mapped are left for the toolkit" {
+    assert pad_bit(.Tab) is .None
+    assert pad_bit(.Char { ch: 113 }) is .None
+}
+
+test "releasing one button keeps the others held" {
+    let state = State {}
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut state, Msg.Pad { bit: 7, down: true }, mut cmds)
+    update(mut state, Msg.Pad { bit: 0, down: true }, mut cmds)
+    update(mut state, Msg.Pad { bit: 7, down: true }, mut cmds)
+    assert state.pad == 129
+    update(mut state, Msg.Pad { bit: 7, down: false }, mut cmds)
+    assert state.pad == 1
+}
