@@ -464,6 +464,33 @@ describe("GameCard", () => {
     });
   });
 
+  describe("community rating", () => {
+    it("shows a 5-star pill when a rating is known", () => {
+      const onPlay = vi.fn();
+      render(<GameCard game={{ ...mockGame, rating: 0.84 }} onPlay={onPlay} />);
+
+      const pill = screen.getByRole("img", { name: /rated 4\.2 out of 5/i });
+      expect(pill).toBeInTheDocument();
+      // 0.84 * 5 = 4.2, rounds to 4 filled stars
+      expect(pill.querySelectorAll(".fill-amber-400")).toHaveLength(4);
+    });
+
+    it("clamps out-of-range ratings", () => {
+      const onPlay = vi.fn();
+      render(<GameCard game={{ ...mockGame, rating: 1.4 }} onPlay={onPlay} />);
+
+      const pill = screen.getByRole("img", { name: /rated 5\.0 out of 5/i });
+      expect(pill.querySelectorAll(".fill-amber-400")).toHaveLength(5);
+    });
+
+    it("hides the pill when the rating is unknown", () => {
+      const onPlay = vi.fn();
+      render(<GameCard game={mockGame} onPlay={onPlay} />);
+
+      expect(screen.queryByRole("img", { name: /rated/i })).not.toBeInTheDocument();
+    });
+  });
+
   describe("mosaic layout", () => {
     it("card and inner container both use h-full to fill grid area", () => {
       const onPlay = vi.fn();
