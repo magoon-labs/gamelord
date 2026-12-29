@@ -41,6 +41,21 @@ pub fn load(directory: str, slot: u32) -> blood_spike.overlay.Notice needs { std
     }
 }
 
+/// Saves the picture on screen as a PNG next to the save states, as the core drew it.
+pub fn screenshot(directory: str) -> blood_spike.overlay.Notice needs { std.sys.Fs, std.sys.Clock, blood_spike.Retro } {
+    let picture = blood_spike.frame()
+    if picture.pixels.is_empty() { return .ScreenshotFailed }
+    try {
+        let png = image.png.encode(picture)?
+        std.sys.Fs.make_dir_all(directory)?
+        std.sys.Fs.write("$directory/screenshot-${std.time.wall_ns() / 1000000}.png", png)?
+        .Screenshot
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .ScreenshotFailed
+        std.sys.IoError { .. } => .ScreenshotFailed
+    }
+}
+
 test "a state folder is named after the ROM" {
     assert stem("/roms/nes/Super Game (USA).v1.nes") == "Super Game (USA).v1"
     assert stem("game") == "game"
@@ -50,5 +65,6 @@ test "saving without a game running fails and an unused slot is reported as empt
     provide { std.sys.Host, blood_spike.Retro } {
         assert save("/nonexistent", 3) == .SaveFailed { slot: 3 }
         assert load("/nonexistent", 3) == .Empty { slot: 3 }
+        assert screenshot("/nonexistent") == .ScreenshotFailed
     }
 }

@@ -19,9 +19,28 @@ pub fn Preset.parse(name: str) -> Option<Preset> {
     match name { "pixel" => .Some(.Pixel), "crt-geom" => .Some(.CrtGeom), _ => .None }
 }
 
-pub fn Preset.source(preset: Preset) -> str {
-    match preset { .Pixel => PIXEL.clone(), .CrtGeom => CRT_GEOM.clone() }
+/// The preset's shader. A `peak` above 1.0 is for HDR output: its highlights go up to that many
+/// times SDR white.
+pub fn Preset.source(preset: Preset, peak: f32) -> str {
+    let plain = match preset { .Pixel => PIXEL.clone(), .CrtGeom => CRT_GEOM.clone() }
+    if peak <= 1.0 { return plain }
+    "${plain.replace("fn image_effect(", "fn sdr_effect(")}\nconst PEAK = $peak;\n$HDR"
 }
+
+/// The brightest highlights to ask for on a display that goes `headroom` times past SDR white. The
+/// Electron app doubles the sRGB value, which is 5.3 times the light.
+pub fn hdr_peak(headroom: f32) -> f32 { std.num.clamp(headroom, 1.0, 5.3) }
+
+// The Electron app's HDR pass: what is darker than 70% stays as it is, and the rest is lifted more
+// the brighter it is. It works on sRGB values, so the boost does too.
+const HDR: str = r##"
+fn image_effect(uv: vec2<f32>, out_px: vec2<f32>) -> vec4<f32> {
+    let c = sdr_effect(uv, out_px);
+    let coded = select(1.055 * pow(max(c.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.4)) - 0.055, c.rgb * 12.92, c.rgb <= vec3<f32>(0.0031308));
+    let t = clamp((dot(coded, vec3<f32>(0.2126, 0.7152, 0.0722)) - 0.7) / 0.3, 0.0, 1.0);
+    return vec4<f32>(c.rgb * pow(1.0 + (pow(PEAK, 1.0 / 2.4) - 1.0) * t * t, 2.4), c.a);
+}
+"##
 
 const PIXEL: str = r##"
 fn image_effect(uv: vec2<f32>, out_px: vec2<f32>) -> vec4<f32> {
@@ -113,6 +132,14 @@ fn image_effect(uv: vec2<f32>, out_px: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(from_srgb(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0))), 1.0);
 }
 "##
+
+test "HDR only asks for what the display can show, and SDR output is untouched" {
+    assert hdr_peak(1.0) == 1.0 && hdr_peak(0.0) == 1.0
+    assert hdr_peak(3.5) == 3.5 && hdr_peak(50.0) == 5.3
+    assert Preset.Pixel.source(1.0) == PIXEL
+    let bright = Preset.CrtGeom.source(3.5)
+    assert bright.contains("fn sdr_effect(") && bright.contains("fn image_effect(") && bright.contains("PEAK = 3.5")
+}
 
 test "every preset can be chosen by name" {
     assert Preset.parse("pixel") == .Some(.Pixel)

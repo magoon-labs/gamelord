@@ -98,6 +98,23 @@ test "each action makes its own sound, and a load only once it has worked" {
     assert c.sound == .Some(.Load)
 }
 
+test "changing a setting keeps the menu open, and turning the sounds off is silent" {
+    let c = blood_spike.overlay.Controls {}
+    c.act(.Toggle { menu: .Settings })
+    c.act(.ToggleFps)
+    c.act(.SetSfxVolume { volume: 0.25 })
+    assert c.menu == .Settings && c.show_fps && c.sfx_gain() == 0.25
+    c.act(.ToggleHdr)
+    assert !c.hdr && c.request == .Hdr && c.menu == .Settings
+    c.sound = .None
+    c.act(.ToggleSfx)
+    assert c.sound is .None && c.sfx_gain() == 0.0
+    c.act(.ToggleSfx)
+    assert c.sound == .Some(.ToggleOn) && c.sfx_gain() == 0.25
+    c.act(.Screenshot)
+    assert c.request == .Screenshot && c.menu == .Closed
+}
+
 test "clicking a button works it once and the keyboard still plays the game" {
     let s = blood_spike.play.State {}
     s.controls.visible = true

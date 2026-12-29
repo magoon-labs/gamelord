@@ -3,7 +3,7 @@
 namespace blood_spike.overlay
 
 @derive(Copy, Eq)
-pub enum Menu { Closed, Speed, Shader }
+pub enum Menu { Closed, Speed, Shader, Settings }
 
 /// Something the controls ask for.
 @derive(Copy, Eq)
@@ -20,16 +20,21 @@ pub enum Act {
     ToggleMute
     SetVolume { volume: f32 }
     SetShader { shader: blood_spike.shaders.Preset }
+    Screenshot
+    ToggleFps
+    ToggleHdr
+    ToggleSfx
+    SetSfxVolume { volume: f32 }
     Close
 }
 
 /// Work on the core that `update` can't do itself; the player's loop picks it up.
 @derive(Copy, Eq)
-pub enum Request { None, Reset, Save, Load }
+pub enum Request { None, Reset, Save, Load, Screenshot, Hdr }
 
 /// The message shown briefly after an action.
 @derive(Copy, Eq)
-pub enum Notice { None, Saved { slot: u32 }, Loaded { slot: u32 }, Empty { slot: u32 }, SaveFailed { slot: u32 }, LoadFailed { slot: u32 } }
+pub enum Notice { None, Saved { slot: u32 }, Loaded { slot: u32 }, Empty { slot: u32 }, SaveFailed { slot: u32 }, LoadFailed { slot: u32 }, Screenshot, ScreenshotFailed, HdrOn, HdrOff, HdrUnavailable }
 
 fn Notice.text(notice: Notice) -> str {
     match notice {
@@ -39,6 +44,11 @@ fn Notice.text(notice: Notice) -> str {
         .Empty { slot } => "No save in slot $slot"
         .SaveFailed { slot } => "Couldn't save to slot $slot"
         .LoadFailed { slot } => "Couldn't load slot $slot"
+        .Screenshot => "Screenshot saved"
+        .ScreenshotFailed => "Couldn't save the screenshot"
+        .HdrOn => "HDR on"
+        .HdrOff => "HDR off"
+        .HdrUnavailable => "HDR unavailable: the display is in SDR"
     }
 }
 
@@ -60,6 +70,15 @@ pub struct Controls {
     muted: bool = false
     shader: blood_spike.shaders.Preset = .Pixel
     controllers: u32 = 0
+    show_fps: bool = false
+    /// Frames shown per second, measured by the player's loop.
+    fps: u32 = 0
+    /// Whether HDR is wanted, and whether the picture is really going out in it.
+    hdr: bool = true
+    hdr_active: bool = false
+    /// The interface sounds, apart from the game's.
+    sfx: bool = true
+    sfx_volume: f32 = 0.5
     request: Request = .None
     /// The sound the last action makes; the player's loop plays it.
     sound: Option<blood_spike.sfx.Sound> = .None
@@ -80,8 +99,9 @@ const SLIDE_NS: f32 = 200000000.0
 const TOP_HEIGHT: f32 = 44.0
 const BOTTOM_HEIGHT: f32 = 68.0
 const SIDE_PAD: f32 = 24.0
-/// Below this width the save and load buttons drop their labels.
-const LABELS_WIDTH: f32 = 820.0
+/// Below these widths the save and load buttons drop their shortcuts, then their labels.
+const SHORTCUTS_WIDTH: f32 = 950.0
+const LABELS_WIDTH: f32 = 860.0
 
 /// What doing `act` sounds like. A load only sounds once it has worked.
 fn Controls.sound_of(c: Controls, act: Act) -> Option<blood_spike.sfx.Sound> {
@@ -91,9 +111,14 @@ fn Controls.sound_of(c: Controls, act: Act) -> Option<blood_spike.sfx.Sound> {
         .Toggle { menu } => .Some(if c.menu == menu { .MenuClose } else { .MenuOpen })
         .Save => .Some(.Save)
         .ToggleMute => .Some(if c.muted { .ToggleOn } else { .ToggleOff })
+        .Screenshot => .Some(.Screenshot)
+        .ToggleFps => .Some(if c.show_fps { .ToggleOff } else { .ToggleOn })
+        .ToggleHdr => .Some(if c.hdr { .ToggleOff } else { .ToggleOn })
+        // Turning the sounds off is itself silent.
+        .ToggleSfx => if c.sfx { .None } else { .Some(.ToggleOn) }
         .Reset | .SetSpeed { .. } | .SelectSlot { .. } | .SetShader { .. } => .Some(.Click)
         .Close => .Some(.PowerOff)
-        .Load | .SetVolume { .. } => .None
+        .Load | .SetVolume { .. } | .SetSfxVolume { .. } => .None
     }
 }
 
@@ -120,6 +145,12 @@ pub fn Controls.act(mut c: Controls, act: Act) {
             if volume > 0.0 { c.muted = false }
         }
         .SetShader { shader } => c.shader = shader
+        .Screenshot => c.request = .Screenshot
+        // The settings stay open while they are changed.
+        .ToggleFps => { c.show_fps = !c.show_fps; c.menu = menu }
+        .ToggleHdr => { c.hdr = !c.hdr; c.request = .Hdr; c.menu = menu }
+        .ToggleSfx => { c.sfx = !c.sfx; c.menu = menu }
+        .SetSfxVolume { volume } => { c.sfx_volume = volume; c.menu = menu }
         .Close => {}
     }
 }
@@ -181,6 +212,7 @@ pub fn Controls.notify(mut c: Controls, notice: Notice, now_ns: u64) {
 
 /// The level samples are scaled by.
 pub fn Controls.gain(c: Controls) -> f32 { if c.muted { 0.0 } else { c.volume } }
+pub fn Controls.sfx_gain(c: Controls) -> f32 { if c.sfx { c.sfx_volume } else { 0.0 } }
 
 // Blood blends in linear light and browsers don't, so the Electron app's opacities are converted
 // here: `white` as it looks over a dark bar, `black` as it looks over a bright picture.
@@ -191,7 +223,7 @@ fn blue() -> ui.Color { ui.Color.srgb(59u8, 130u8, 246u8, 1.0) }
 fn green() -> ui.Color { ui.Color.srgb(74u8, 222u8, 128u8, 1.0) }
 
 @derive(Copy, Eq)
-enum Icon { Pause, Play, Reset, FastForward, ChevronDown, Save, Folder, Speaker, SpeakerMuted, Screen, Gamepad, Close }
+enum Icon { Pause, Play, Reset, FastForward, ChevronDown, Save, Folder, Speaker, SpeakerMuted, Screen, Gamepad, Camera, Sliders, Close }
 
 /// Joins `points`, given on a 24-unit grid, with rounded strokes.
 fn trace(mut c: ui.canvas.Ctx, points: [(f32, f32)], unit: f32, pen: ui.canvas.StrokeStyle) {
@@ -250,6 +282,18 @@ fn icon(mut v: ui.View<blood_spike.play.Msg>, key: str, icon: Icon, size: f32, i
                 trace(mut c, [(15.0, 13.0), (15.1, 13.0)], unit, pen)
                 trace(mut c, [(18.0, 11.0), (18.1, 11.0)], unit, pen)
             }
+            .Camera => {
+                trace(mut c, [(9.5, 4.0), (14.5, 4.0), (17.0, 7.0), (22.0, 7.0), (22.0, 20.0), (2.0, 20.0), (2.0, 7.0), (7.0, 7.0), (9.5, 4.0)], unit, pen)
+                c.arc(ui.canvas.Pt.new(12.0 * unit, 13.0 * unit), 3.0 * unit, 0.0, 6.2831855, pen)
+            }
+            .Sliders => {
+                trace(mut c, [(3.0, 6.0), (13.0, 6.0)], unit, pen)
+                trace(mut c, [(19.0, 6.0), (21.0, 6.0)], unit, pen)
+                c.arc(ui.canvas.Pt.new(16.0 * unit, 6.0 * unit), 2.5 * unit, 0.0, 6.2831855, pen)
+                trace(mut c, [(3.0, 18.0), (5.0, 18.0)], unit, pen)
+                trace(mut c, [(11.0, 18.0), (21.0, 18.0)], unit, pen)
+                c.arc(ui.canvas.Pt.new(8.0 * unit, 18.0 * unit), 2.5 * unit, 0.0, 6.2831855, pen)
+            }
             .Close => {
                 trace(mut c, [(18.0, 6.0), (6.0, 18.0)], unit, pen)
                 trace(mut c, [(6.0, 6.0), (18.0, 18.0)], unit, pen)
@@ -287,12 +331,17 @@ const THUMB: f32 = 14.0
 /// The volume a pointer at `x` on the slider asks for.
 fn volume_at(x: f32) -> f32 { std.num.clamp((x - THUMB / 2.0) / (SLIDER_WIDTH - THUMB), 0.0, 1.0) }
 
-/// `ui.kit.slider` can't be recoloured, and its accent is red.
-fn volume_slider(mut v: ui.View<blood_spike.play.Msg>, volume: f32) {
+/// Sets the game's volume, or with `sfx` that of the interface sounds. `ui.kit.slider` can't be
+/// recoloured, and its accent is red.
+fn volume_slider(mut v: ui.View<blood_spike.play.Msg>, key: str, name: str, volume: f32, sfx: bool) {
     let travel = (SLIDER_WIDTH - THUMB) * volume
-    v.stack("volume", ui.Box { w: .Fixed { pt: SLIDER_WIDTH }, h: .Fixed { pt: 24.0 } }) { mut v =>
-        v.on_drag { drag => if drag.kind is .Cancel { .None } else { .Some(message(.SetVolume { volume: volume_at(drag.x - drag.rect.x) })) } }
-        v.describe_label("Volume")
+    v.stack(key, ui.Box { w: .Fixed { pt: SLIDER_WIDTH }, h: .Fixed { pt: 24.0 } }) { mut v =>
+        v.on_drag { drag =>
+            if drag.kind is .Cancel { return .None }
+            let level = volume_at(drag.x - drag.rect.x)
+            .Some(message(if sfx { .SetSfxVolume { volume: level } } else { .SetVolume { volume: level } }))
+        }
+        v.describe_label(name)
         v.canvas("track", ui.Size { w: SLIDER_WIDTH, h: 24.0 }) { mut c, _ =>
             let pen = ui.canvas.StrokeStyle { width: 4.0, ink: white(0.3), caps: ui.CAP_ROUND }
             let start = ui.canvas.Pt.new(2.0, 12.0)
@@ -319,15 +368,49 @@ fn menu_item(mut v: ui.View<blood_spike.play.Msg>, key: str, label: str, chosen:
     }
 }
 
+fn on_off(on: bool) -> str { if on { "ON" } else { "OFF" } }
+
+/// A setting that is on or off.
+fn switch_item(mut v: ui.View<blood_spike.play.Msg>, key: str, label: str, on: bool, state: str, act: Act) {
+    let style = v.style(ui.Style { pad: ui.Insets.xy(16.0, 8.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.1)) })
+    v.row(key, ui.Box { align: .Center, justify: .SpaceBetween, style }) { mut v =>
+        v.on_click(message(act))
+        v.describe_label("$label, $state")
+        let ink = v.style(ui.Style { color: .Some(white(0.8)), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+        v.text("label", label, ink)
+        let lit = v.style(ui.Style { color: .Some(if on { green() } else { white(0.4) }), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
+        v.text("state", state, lit)
+    }
+}
+
+fn settings(mut v: ui.View<blood_spike.play.Msg>, c: Controls) {
+    switch_item(mut v, "fps", "Show FPS", c.show_fps, on_off(c.show_fps), .ToggleFps)
+    switch_item(mut v, "hdr", "HDR", c.hdr_active, if c.hdr && !c.hdr_active { "UNAVAILABLE" } else { on_off(c.hdr) }, .ToggleHdr)
+    switch_item(mut v, "sfx", "UI Sounds", c.sfx, on_off(c.sfx), .ToggleSfx)
+    if c.sfx {
+        let row = v.style(ui.Style { pad: ui.Insets.xy(16.0, 6.0) })
+        v.row("sfx-volume", ui.Box { align: .Center, justify: .SpaceBetween, style: row }) { mut v =>
+            let ink = v.style(ui.Style { color: .Some(white(0.5)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+            v.text("label", "SFX Vol", ink)
+            volume_slider(mut v, "slider", "UI sound volume", c.sfx_volume, true)
+        }
+    }
+}
+
 /// The open menu, sitting on the control bar above the button that opened it.
 fn menu(mut v: ui.View<blood_spike.play.Msg>, c: Controls) {
     if c.menu == .Closed { return }
-    let place = ui.Insets { left: SIDE_PAD + 132.0, top: 0.0, right: SIDE_PAD, bottom: BOTTOM_HEIGHT + 8.0, specified: true }
+    // The shader button is one button in from the right.
+    let right = if c.menu == .Shader { SIDE_PAD + 48.0 } else { SIDE_PAD }
+    let place = ui.Insets { left: SIDE_PAD + 180.0, top: 0.0, right, bottom: BOTTOM_HEIGHT + 8.0, specified: true }
     let left = c.menu == .Speed
     v.col("menu", ui.Box { h: .Fill, justify: .End, align: if left { .Start } else { .End }, pad: place }) { mut v =>
         let panel = v.style(ui.Style { bg: .Some(black(0.95)), radius: 8.0, pad: ui.Insets.xy(0.0, 4.0), overlay: true, blocks_input: false, opacity: c.menu_alpha })
-        v.col("panel", ui.Box { w: .Fixed { pt: if left { 130.0 } else { 160.0 } }, style: panel }) { mut v =>
-            if left {
+        let width: f32 = match c.menu { .Speed => 130.0, .Settings => 200.0, _ => 160.0 }
+        v.col("panel", ui.Box { w: .Fixed { pt: width }, style: panel }) { mut v =>
+            if c.menu == .Settings {
+                settings(mut v, c)
+            } else if left {
                 let speeds: [u32; 5] = [1, 2, 3, 4, 8]
                 for i in 0..5u64 {
                     let speed = speeds[i]
@@ -357,12 +440,17 @@ fn title_bar(mut v: ui.View<blood_spike.play.Msg>, title: str, core: str) {
     }
 }
 
-fn control_bar(mut v: ui.View<blood_spike.play.Msg>, c: Controls, labels: bool) {
+fn caption_for(name: str, key: str, width: f32) -> str {
+    if width >= SHORTCUTS_WIDTH { "$name ($key)" } else if width >= LABELS_WIDTH { name.clone() } else { "" }
+}
+
+fn control_bar(mut v: ui.View<blood_spike.play.Msg>, c: Controls, width: f32) {
     let bar = v.style(ui.Style { bg: .Some(black(0.8)), pad: ui.Insets.xy(SIDE_PAD, 0.0) })
     v.row("control-bar", ui.Box { h: .Fixed { pt: BOTTOM_HEIGHT }, align: .Center, justify: .SpaceBetween, style: bar }) { mut v =>
         v.row("playback", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
             bar_button(mut v, "pause", if c.paused { "Resume" } else { "Pause" }, "", Look.bar(if c.paused { .Play } else { .Pause }), .TogglePause)
             bar_button(mut v, "reset", "Reset", "", Look.bar(.Reset), .Reset)
+            bar_button(mut v, "screenshot", "Screenshot", "", Look.bar(.Camera), .Screenshot)
             v.row("fast", ui.Box { w: .Hug, align: .Center }) { mut v =>
                 let fast = c.speed > 1
                 let look = Look { ink: if fast { yellow() } else { white(1.0) }, ..Look.bar(.FastForward) }
@@ -389,17 +477,18 @@ fn control_bar(mut v: ui.View<blood_spike.play.Msg>, c: Controls, labels: bool) 
                     v.text("digit", "$slot", digit)
                 }
             }
-            bar_button(mut v, "save", "Save state", if labels { "Save (F5)" } else { "" }, Look { icon_size: 16.0, ..Look.bar(.Save) }, .Save)
-            bar_button(mut v, "load", "Load state", if labels { "Load (F9)" } else { "" }, Look { icon_size: 16.0, ..Look.bar(.Folder) }, .Load)
+            bar_button(mut v, "save", "Save state", caption_for("Save", "F5", width), Look { icon_size: 16.0, ..Look.bar(.Save) }, .Save)
+            bar_button(mut v, "load", "Load state", caption_for("Load", "F9", width), Look { icon_size: 16.0, ..Look.bar(.Folder) }, .Load)
         }
         v.row("extras", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
             let silent = c.gain() == 0.0
             bar_button(mut v, "mute", if c.muted { "Unmute" } else { "Mute" }, "", Look.bar(if silent { .SpeakerMuted } else { .Speaker }), .ToggleMute)
-            volume_slider(mut v, c.gain())
+            volume_slider(mut v, "volume", "Volume", c.gain(), false)
             if c.controllers > 0 {
                 icon(mut v, "controllers", .Gamepad, 18.0, green())
             }
             bar_button(mut v, "shader", "Shader", "", Look.bar(.Screen), .Toggle { menu: .Shader })
+            bar_button(mut v, "settings", "Settings", "", Look.bar(.Sliders), .Toggle { menu: .Settings })
         }
     }
 }
@@ -407,15 +496,24 @@ fn control_bar(mut v: ui.View<blood_spike.play.Msg>, c: Controls, labels: bool) 
 /// Draws the controls inside a full-window stack. Nothing is declared while they are away, so they
 /// cost nothing during play.
 pub fn draw(mut v: ui.View<blood_spike.play.Msg>, c: Controls, title: str, core: str) {
+    if c.show_fps {
+        v.col("fps", ui.Box { align: .Start, pad: ui.Insets.all(8.0) }) { mut v =>
+            let badge = v.style(ui.Style { bg: .Some(black(0.6)), radius: 4.0, pad: ui.Insets.xy(8.0, 4.0), overlay: true, blocks_input: false })
+            v.row("badge", ui.Box { w: .Hug, style: badge }) { mut v =>
+                let ink = v.style(ui.Style { color: .Some(green()), font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO) })
+                v.text("text", if c.hdr_active { "${c.fps} FPS · HDR" } else { "${c.fps} FPS" }, ink)
+            }
+        }
+    }
     if c.bars > 0.0 {
         let left = 1.0 - c.bars
         let shown = 1.0 - left * left
-        let labels = v.width() >= LABELS_WIDTH
+        let width = v.width()
         // Each bar keeps its size and is uncovered from the window's edge.
         let clip = v.style(ui.Style { overlay: true, blocks_input: false, clip_children: true, opacity: shown })
         v.col("bars", ui.Box { h: .Fill, justify: .SpaceBetween }) { mut v =>
             v.col("top", ui.Box { h: .Fixed { pt: TOP_HEIGHT * shown }, justify: .End, style: clip }) { mut v => title_bar(mut v, title, core) }
-            v.col("bottom", ui.Box { h: .Fixed { pt: BOTTOM_HEIGHT * shown }, style: clip }) { mut v => control_bar(mut v, c, labels) }
+            v.col("bottom", ui.Box { h: .Fixed { pt: BOTTOM_HEIGHT * shown }, style: clip }) { mut v => control_bar(mut v, c, width) }
         }
         menu(mut v, c)
     }

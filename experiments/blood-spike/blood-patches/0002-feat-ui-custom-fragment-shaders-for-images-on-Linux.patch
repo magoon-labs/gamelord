@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Ryan Magoon <mr.magoon5@gmail.com>
 Date: Mon, 28 Dec 2026 21:20:52 -0500
-Subject: [PATCH 2/4] feat(ui): custom fragment shaders for images on Linux
+Subject: [PATCH 2/6] feat(ui): custom fragment shaders for images on Linux
 
 Window.set_image_effect draws an uploaded image through a caller-supplied
 WGSL image_effect function, keeping clipping and tint. The effect stays
