@@ -310,6 +310,12 @@ void gl_core_run(void) {
 }
 
 double gl_core_fps(void) { return g.av_info.timing.fps; }
+/* The width-to-height ratio the picture should be shown at, allowing for non-square pixels. */
+double gl_core_aspect(void) {
+    const struct retro_game_geometry *geometry = &g.av_info.geometry;
+    if (geometry->aspect_ratio > 0.0f) return geometry->aspect_ratio;
+    return geometry->base_height ? (double)geometry->base_width / geometry->base_height : 4.0 / 3.0;
+}
 double gl_core_sample_rate(void) { return g.av_info.timing.sample_rate; }
 uint32_t gl_frame_width(void) { return g.frame_width; }
 uint32_t gl_frame_height(void) { return g.frame_height; }

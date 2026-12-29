@@ -1,8 +1,10 @@
+/// Needs the changes in `blood-patches/`, so it builds as a member of a patched Blood checkout: see
+/// `build-patched.sh`.
 Package {
     name: "blood_spike"
     version: "0.1.0"
     entry: "blood_spike.main"
-    deps: [Dep { name: "image", source: .Blood }, Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.app", source: .Blood, allow_ffi: true }]
+    deps: [Dep { name: "image" }, Dep { name: "ui", allow_ffi: true }, Dep { name: "ui.app", allow_ffi: true }]
     ffi: Ffi {
         symbols: ["gl_*"]
         common: Link { c_sources: ["retro_host.c"] }

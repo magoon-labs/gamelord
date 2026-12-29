@@ -1,7 +1,7 @@
 From 7238663e4cf849a1b657adcb932b4f455e38433a Mon Sep 17 00:00:00 2001
 From: GameLord <noreply@github.com>
 Date: Mon, 28 Dec 2026 21:05:31 -0500
-Subject: [PATCH] fix(ui): report key releases on Wayland
+Subject: [PATCH 1/2] fix(ui): report key releases on Wayland
 
 The Linux shell never pushed UI_EV_KEY_UP, so View.on_input saw presses
 without releases. macOS and Windows already send it. X11 is unchanged: its

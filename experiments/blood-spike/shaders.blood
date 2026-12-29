@@ -1,0 +1,121 @@
+/// Screen shaders for the game image, as WGSL for `ui.Window.set_image_effect`. Ported from the
+/// Electron app's GLSL presets in `packages/ui/webgl/shaders.ts`.
+namespace blood_spike.shaders
+
+@derive(Copy, Eq, Show)
+pub enum Preset {
+    /// Crisp pixels: nearest-neighbour, blending only the output pixels a texel edge crosses, so
+    /// pixels stay even at sizes that aren't a whole multiple of the source.
+    Pixel
+    /// Curved CRT with scanlines and a dot mask, ported from the `crt-geom` preset.
+    CrtGeom
+}
+
+pub fn Preset.next(preset: Preset) -> Preset {
+    match preset { .Pixel => .CrtGeom, .CrtGeom => .Pixel }
+}
+
+pub fn Preset.parse(name: str) -> Option<Preset> {
+    match name { "pixel" => .Some(.Pixel), "crt-geom" => .Some(.CrtGeom), _ => .None }
+}
+
+pub fn Preset.source(preset: Preset) -> str {
+    match preset { .Pixel => PIXEL.clone(), .CrtGeom => CRT_GEOM.clone() }
+}
+
+const PIXEL: str = r##"
+fn image_effect(uv: vec2<f32>, out_px: vec2<f32>) -> vec4<f32> {
+    let size = vec2<f32>(textureDimensions(image_tex));
+    let texel = uv * size;
+    let base = floor(texel - 0.5) + 0.5;
+    let blend = clamp((texel - base - 0.5) * max(out_px / size, vec2<f32>(1.0)) + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+    return textureSampleLevel(image_tex, image_samp, (base + blend) / size, 0.0);
+}
+"##
+
+const CRT_GEOM: str = r##"
+const CRT_GAMMA = 2.4;
+const SCANLINE_WEIGHT = 0.35;
+const MASK_STRENGTH = 0.25;
+const CORNER_SIZE = 0.03;
+const CORNER_SMOOTH = 1000.0;
+const PI_ = 3.141592653589;
+
+fn to_srgb(c: vec3<f32>) -> vec3<f32> {
+    return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
+}
+fn from_srgb(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+
+// The preset was written against raw sRGB texels, and the image reads back linear.
+fn crt_texel(at: vec2<f32>) -> vec4<f32> {
+    let c = textureSampleLevel(image_tex, image_samp, at, 0.0);
+    return vec4<f32>(pow(to_srgb(c.rgb), vec3<f32>(CRT_GAMMA)), 1.0);
+}
+
+fn corner(uv: vec2<f32>) -> f32 {
+    let edge = min(uv, 1.0 - uv) * vec2<f32>(1.0, 0.75);
+    let inset = vec2<f32>(CORNER_SIZE) - min(edge, vec2<f32>(CORNER_SIZE));
+    return clamp((CORNER_SIZE - length(inset)) * CORNER_SMOOTH, 0.0, 1.0);
+}
+
+fn scanline_weights(distance: f32, color: vec4<f32>) -> vec4<f32> {
+    let wid = 2.0 + 2.0 * pow(color, vec4<f32>(4.0));
+    let weights = vec4<f32>(distance / SCANLINE_WEIGHT);
+    return 1.4 * exp(-pow(weights * inverseSqrt(0.5 * wid), wid)) / (0.6 + 0.2 * wid);
+}
+
+fn scanline(xy: vec2<f32>, dx: f32, coeffs: vec4<f32>) -> vec4<f32> {
+    let taps = mat4x4<f32>(
+        crt_texel(xy - vec2<f32>(dx, 0.0)), crt_texel(xy),
+        crt_texel(xy + vec2<f32>(dx, 0.0)), crt_texel(xy + vec2<f32>(2.0 * dx, 0.0)),
+    );
+    return clamp(taps * coeffs, vec4<f32>(0.0), vec4<f32>(1.0));
+}
+
+fn image_effect(uv: vec2<f32>, out_px: vec2<f32>) -> vec4<f32> {
+    let size = vec2<f32>(textureDimensions(image_tex));
+    let one = 1.0 / size;
+
+    // Barrel distortion.
+    let cd = uv - 0.5;
+    let bent = uv + cd * dot(cd, cd) * 0.1;
+    let cval = corner(bent);
+
+    let ratio_scale = bent * size - 0.5;
+    let line = size.y / out_px.y;
+    let f = fract(ratio_scale);
+    let xy = (floor(ratio_scale) + 0.5) / size;
+
+    // Lanczos2 across, one scanline above and one below.
+    var k = max(abs(PI_ * vec4<f32>(1.0 + f.x, f.x, 1.0 - f.x, 2.0 - f.x)), vec4<f32>(1e-5));
+    k = 2.0 * sin(k) * sin(k / 2.0) / (k * k);
+    k /= dot(k, vec4<f32>(1.0));
+    let col = scanline(xy, one.x, k);
+    let col2 = scanline(xy + vec2<f32>(0.0, one.y), one.x, k);
+
+    // Beam weights, oversampled three times.
+    let y1 = f.y + line / 3.0;
+    let y2 = y1 - 2.0 / 3.0 * line;
+    let w = (scanline_weights(f.y, col) + scanline_weights(y1, col) + scanline_weights(abs(y2), col)) / 3.0;
+    let w2 = (scanline_weights(1.0 - f.y, col2) + scanline_weights(abs(1.0 - y1), col2) + scanline_weights(abs(1.0 - y2), col2)) / 3.0;
+    var rgb = (col * w + col2 * w2).rgb * cval;
+
+    // Dot mask: green- and magenta-tinted columns, one output pixel each.
+    let odd = floor(uv.x * out_px.x) % 2.0;
+    rgb *= mix(vec3<f32>(1.0, 1.0 - MASK_STRENGTH, 1.0), vec3<f32>(1.0 - MASK_STRENGTH, 1.0, 1.0 - MASK_STRENGTH), odd);
+
+    // Make up for the brightness the scanlines and mask take.
+    let lift = 1.0 / ((-0.7 * (1.0 - SCANLINE_WEIGHT) + 1.0) * (-0.5 * MASK_STRENGTH + 1.0)) - 1.25;
+    let cir = (rgb - 1.0) * (rgb - 1.0);
+    rgb = mix(sqrt(rgb), sqrt(max(1.0 - cir, vec3<f32>(0.0))), lift);
+    return vec4<f32>(from_srgb(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0))), 1.0);
+}
+"##
+
+test "every preset can be chosen by name" {
+    assert Preset.parse("pixel") == .Some(.Pixel)
+    assert Preset.parse("crt-geom") == .Some(.CrtGeom)
+    assert Preset.parse("nope") is .None
+}

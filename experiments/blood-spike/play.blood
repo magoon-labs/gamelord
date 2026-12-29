@@ -10,6 +10,8 @@ pub enum Msg {
     Pad { bit: u32, down: bool }
     /// The window's size, scale or focus changed.
     Window { focused: bool }
+    /// Switch to the next screen shader.
+    NextShader
 }
 
 @derive(Copy)
@@ -18,14 +20,15 @@ pub struct State {
     pad: u32 = 0
     /// When the next emulated frame is due, on the runner's clock.
     next_frame_ns: u64 = 0
-    width: f32 = 256.0
-    height: f32 = 240.0
+    /// The picture's width over its height, allowing for non-square pixels.
+    aspect: f32 = 1.3333334
+    shader: blood_spike.shaders.Preset = .Pixel
     focused: bool = false
     /// The uploaded video frame; none until the first upload.
     screen: ui.ImageId = ui.ImageId.none()
 }
 
-const SCALE: f32 = 3.0
+const WINDOW_HEIGHT: f32 = 720.0
 const AUDIO_LATENCY_US: u32 = 64000
 
 /// The ALSA output in `audio_out.c`.
@@ -60,13 +63,25 @@ fn pad_reply(key: ui.KeyIn, down: bool) -> ui.Reply<Msg> {
     }
 }
 
+/// The largest size with the picture's aspect ratio that fits in the window.
+fn fit(window: ui.Size, aspect: f32) -> ui.Size {
+    if window.w > window.h * aspect {
+        ui.Size { w: window.h * aspect, h: window.h }
+    } else {
+        ui.Size { w: window.w, h: window.w / aspect }
+    }
+}
+
 fn draw(s: State, mut v: ui.View<Msg>) {
-    v.col("root", ui.Box { h: .Fill }) { mut v =>
-        v.image("screen", ui.Size { w: s.width * SCALE, h: s.height * SCALE }, s.screen)
+    let picture = fit(ui.Size { w: v.width(), h: v.height() }, s.aspect)
+    let black = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 1.0)) })
+    v.col("root", ui.Box { h: .Fill, align: .Center, justify: .Center, style: black }) { mut v =>
+        v.image("screen", picture, s.screen)
     }
     v.on_input { move event =>
         match event.kind {
             .Down { .. } => .Take
+            .Key { key: .F { n }, repeat } => if n == 1 && !repeat { .Send(Msg.NextShader) } else { .Pass }
             .Key { key, .. } => pad_reply(key, true)
             .KeyUp { key } => pad_reply(key, false)
             // Letter presses arrive as text; their releases arrive as `KeyUp`.
@@ -88,6 +103,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         // Key releases stop arriving once the window loses focus.
         .Window { focused } => if !focused { s.pad = 0 }
+        .NextShader => s.shader = s.shader.next()
     }
 }
 
@@ -100,16 +116,21 @@ fn option(args: Vec<str>, name: str) -> Option<str> {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, blood_spike.Retro, AudioOut } {
+    provide { std.sys.Host, ui.WindowHost, blood_spike.Retro, AudioOut, ui.ImageEffectHost } {
         let args = std.os.args()
         if args.len() < 2 {
-            std.sys.Stdio.eprintln("usage: play CORE ROM [--stop-after N] [--skip N]")
+            std.sys.Stdio.eprintln("usage: play CORE ROM [--shader pixel|crt-geom] [--stop-after N] [--skip N]")
             return 2
         }
         // Not `--frames`: the Linux window host reads that flag from the process arguments itself.
         let frame_limit = std.num.parse_u64(option(args, "--stop-after") ?? "0") ?? 0
         // Frames to emulate before the window opens, to get past boot screens.
         let skip = std.num.parse_u64(option(args, "--skip") ?? "0") ?? 0
+        let shader_name = option(args, "--shader") ?? "pixel"
+        let .Some(shader) = blood_spike.shaders.Preset.parse(shader_name) else {
+            std.sys.Stdio.eprintln("error: unknown shader $shader_name")
+            return 2
+        }
         try {
             blood_spike.start(blood_spike.Launch { core_path: args[0].clone(), rom_path: args[1].clone() })?
         } catch {
@@ -135,7 +156,8 @@ pub fn main() -> u8 {
 
         let runner = ui.app.Runner.open<ui.app.Main, Msg>()
         defer runner.close()
-        let state = State {}
+        let state = State { aspect: blood_spike.Retro.aspect().to_f32(), shader }
+        let applied: Option<blood_spike.shaders.Preset> = .None
         let frames: u64 = 0
         let late: u64 = 0
         let worst_late_ns: u64 = 0
@@ -147,7 +169,7 @@ pub fn main() -> u8 {
         while runner.next(
             mut state,
             { s, mut shell =>
-                shell.window(ui.app.MAIN, "GameLord (Blood spike)", s.width * SCALE, s.height * SCALE)
+                shell.window(ui.app.MAIN, "GameLord (Blood spike)", WINDOW_HEIGHT * s.aspect, WINDOW_HEIGHT)
                 shell.on_change { info => Msg.Window { focused: info.focused } }
                 shell.at("frame", s.next_frame_ns, Msg.Tick)
             },
@@ -179,12 +201,19 @@ pub fn main() -> u8 {
             let width = blood_spike.Retro.frame_width().to_u64()
             let height = blood_spike.Retro.frame_height().to_u64()
             if blood_spike.Retro.frame_copy(mut pixels).to_u64() > 0 {
-                state.width = width.to_f32()
-                state.height = height.to_f32()
                 // `upload_external` is a stub on Linux in Blood 0.0.26, so replace a regular image.
                 let upload_started = std.perf.now_ns()
                 let _ = runner.with_window(ui.app.MAIN) { mut window =>
                     state.screen = window.replace_image(state.screen, pixels.view_of()[0..width * height * 4], width, height)
+                }
+                if !state.screen.is_none() && applied != .Some(state.shader) {
+                    applied = .Some(state.shader)
+                    let source = state.shader.source()
+                    let _ = runner.with_window(ui.app.MAIN) { mut window =>
+                        if !window.set_image_effect(state.screen, source) {
+                            std.sys.Stdio.eprintln("error: this Blood can't run the ${state.shader} shader")
+                        }
+                    }
                 }
                 let took = std.perf.now_ns() - upload_started
                 upload_ns += took
@@ -211,6 +240,13 @@ pub fn main() -> u8 {
 test "keys that are not mapped are left for the toolkit" {
     assert pad_bit(.Tab) is .None
     assert pad_bit(.Char { ch: 113 }) is .None
+}
+
+test "the picture fits the window without stretching" {
+    let wide = fit(ui.Size { w: 1000.0, h: 300.0 }, 1.5)
+    assert wide.w == 450.0 && wide.h == 300.0
+    let tall = fit(ui.Size { w: 300.0, h: 1000.0 }, 1.5)
+    assert tall.w == 300.0 && tall.h == 200.0
 }
 
 test "releasing one button keeps the others held" {

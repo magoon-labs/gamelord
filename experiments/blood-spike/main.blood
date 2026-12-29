@@ -11,6 +11,7 @@ extern service Retro {
     fn close() = "gl_core_close"
     fn fps() -> f64 = "gl_core_fps"
     fn sample_rate() -> f64 = "gl_core_sample_rate"
+    fn aspect() -> f64 = "gl_core_aspect"
     fn frame_width() -> u32 = "gl_frame_width"
     fn frame_height() -> u32 = "gl_frame_height"
     fn frame_copy(mut out: [u8]) -> std.ffi.CSize = "gl_frame_copy"
