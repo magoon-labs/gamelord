@@ -1,0 +1,112 @@
+/// Headless libretro runner: loads a core and a ROM, emulates a number of frames, and writes the
+/// last frame as a PNG. Step 1 of the Blood port spike.
+namespace blood_spike
+
+/// The C shim in `retro_host.c`. libretro's callbacks carry no context pointer, so the shim keeps
+/// their state and Blood pulls frames and audio out after each `run`.
+extern service Retro {
+    fn open(core_path: [u8], system_dir: [u8], save_dir: [u8]) -> i32 = "gl_core_open"
+    fn load_game(rom_path: [u8]) -> i32 = "gl_core_load_game"
+    fn run() = "gl_core_run"
+    fn close() = "gl_core_close"
+    fn fps() -> f64 = "gl_core_fps"
+    fn sample_rate() -> f64 = "gl_core_sample_rate"
+    fn frame_width() -> u32 = "gl_frame_width"
+    fn frame_height() -> u32 = "gl_frame_height"
+    fn frame_copy(mut out: [u8]) -> std.ffi.CSize = "gl_frame_copy"
+    fn input_set(port: u32, mask: u32) = "gl_input_set"
+    fn audio_drain(mut out: [i16]) -> std.ffi.CSize = "gl_audio_drain"
+    fn last_error(mut out: [u8]) -> std.ffi.CSize = "gl_last_error"
+}
+
+/// A core or ROM could not be loaded; `message` is the shim's explanation.
+pub struct CoreError { message: str }
+
+fn core_error() -> CoreError needs { Retro } {
+    let buffer: Vec<u8> = Vec.filled(512, 0)
+    let length = Retro.last_error(mut buffer).to_u64()
+    CoreError { message: std.text.from_utf8_slice(buffer.view_of()[0..length]) ?? "unknown core error" }
+}
+
+/// What to run: a libretro core, a ROM, and the directories the core reads BIOS files from and
+/// writes saves to.
+pub struct Launch { core_path: str, rom_path: str, system_dir: str = ".", save_dir: str = "." }
+
+/// Opens the core and loads the ROM into it.
+pub fn start(launch: Launch) needs { Retro } fails { CoreError } {
+    let opened = Retro.open(
+        std.bytes.of_str(launch.core_path),
+        std.bytes.of_str(launch.system_dir),
+        std.bytes.of_str(launch.save_dir),
+    )
+    if opened != 0 { fail core_error() }
+    if Retro.load_game(std.bytes.of_str(launch.rom_path)) != 0 {
+        let error = core_error()
+        Retro.close()
+        fail error
+    }
+}
+
+/// The latest video frame as tightly packed RGBA8888.
+pub fn frame() -> image.Image needs { Retro } {
+    let width = Retro.frame_width()
+    let height = Retro.frame_height()
+    let pixels: Vec<u8> = Vec.filled(width.to_u64() * height.to_u64() * 4, 0)
+    let _ = Retro.frame_copy(mut pixels)
+    image.Image { w: width, h: height, pixels }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Retro } {
+        let args = std.os.args()
+        if args.len() < 4 {
+            std.sys.Stdio.eprintln("usage: blood_spike CORE ROM FRAMES OUT.png")
+            return 2
+        }
+        let frames = std.num.parse_u64(args[2]) ?? 60
+        try {
+            start(Launch { core_path: args[0].clone(), rom_path: args[1].clone() })?
+        } catch {
+            CoreError { message } => {
+                std.sys.Stdio.eprintln("error: $message")
+                return 1
+            }
+        }
+        let samples: Vec<i16> = Vec.filled(4096, 0)
+        let audio_samples: u64 = 0
+        let started = std.perf.now_ns()
+        for _ in 0..frames {
+            Retro.run()
+            loop {
+                let drained = Retro.audio_drain(mut samples).to_u64()
+                audio_samples += drained
+                if drained < samples.len() { break }
+            }
+        }
+        let elapsed_ns = std.perf.now_ns() - started
+        let last = frame()
+        std.sys.Stdio.eprintln("${last.w}x${last.h} @ ${Retro.fps()} fps, ${Retro.sample_rate()} Hz")
+        std.sys.Stdio.eprintln("$frames frames in ${elapsed_ns / 1000000} ms, $audio_samples audio samples")
+        Retro.close()
+        let png = image.png.encode(last) catch {
+            _ => {
+                std.sys.Stdio.eprintln("error: could not encode the frame as PNG")
+                return 1
+            }
+        }
+        std.sys.Fs.write(args[3], png) catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("error: could not write ${args[3]}")
+                return 1
+            }
+        }
+        0
+    }
+}
+
+test "a missing core reports why it failed" {
+    provide { Retro } {
+        let result = try start(Launch { core_path: "/nonexistent/core.so", rom_path: "/nonexistent/rom.nes" })
+        assert result.is_err()
+    }
+}

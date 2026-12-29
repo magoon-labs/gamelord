@@ -1,0 +1,11 @@
+Package {
+    name: "blood_spike"
+    version: "0.1.0"
+    entry: "blood_spike.main"
+    deps: [Dep { name: "image", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["gl_*"]
+        common: Link { c_sources: ["retro_host.c"] }
+        linux: Link { libs: ["dl"] }
+    }
+}
