@@ -23,7 +23,7 @@
   },
   "dependencies": {
     "@sentry/electron": "^8.6.0",
-    "@sentry/react": "11.28.0",
+    "@sentry/react": "11.29.0",
     "electron-log": "^5.4.4",
     "electron-updater": "^6.8.11"
   },
