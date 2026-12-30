@@ -114,6 +114,18 @@ describe("DisplayLock", () => {
     expect(lock.state(settled + 1).locked).toBe(true);
   });
 
+  it.each([
+    ["while starting up", 5],
+    ["after it had locked, as when a hidden window returns", 60],
+  ])("locks after a long gap between refreshes %s", (_when, refreshesBefore) => {
+    const lock = new DisplayLock(NES_FPS);
+    const last = feed(lock, 60, refreshesBefore);
+    const back = feed(lock, 60, 60, last + 5000);
+    const state = lock.state(back + 1);
+    expect(state.locked).toBe(true);
+    expect(state.displayHz).toBeCloseTo(60, 1);
+  });
+
   it("widens the margin when frames arrive late, then slowly narrows it", () => {
     const lock = new DisplayLock(NES_FPS);
     let last = feed(lock, 60, 60);

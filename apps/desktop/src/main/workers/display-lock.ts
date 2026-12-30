@@ -84,7 +84,13 @@ export class DisplayLock {
     const refreshes = Math.round(ratio);
     if (Math.abs(ratio - 1) < REGULAR_DEVIATION) {
       this.stableTicks++;
-    } else if (ratio >= STALE_PERIODS || Math.abs(ratio - refreshes) >= REGULAR_DEVIATION) {
+    } else if (
+      // Far shorter than the period: the span restarted on a long gap, such as
+      // a stall or a hidden window, and took that gap for the period.
+      refreshes === 0 ||
+      ratio >= STALE_PERIODS ||
+      Math.abs(ratio - refreshes) >= REGULAR_DEVIATION
+    ) {
       this.restartSpan(previous, delta);
       return;
     }
