@@ -46,6 +46,7 @@ import type {
   GameWindowPortMessage,
 } from "../../main/workers/core-worker-protocol";
 import { audioPlaybackRate } from "../lib/audio/playbackRate";
+import { FrameQueueDrain } from "../lib/frame-queue-drain";
 import { GAME_FRAME_PORT_MESSAGE } from "../../types/gameFramePort";
 import { DevBranchBadge } from "./DevBranchBadge";
 import { EmulationErrorDialog } from "./EmulationErrorDialog";
@@ -595,7 +596,9 @@ export const GameWindow: React.FC = () => {
           // Start the rAF render loop — draws the latest buffered frame
           // each display vsync instead of rendering directly from IPC events.
           // Also measures FPS via exponential moving average of frame deltas.
+          const frameQueueDrain = new FrameQueueDrain();
           const renderLoop = (timestamp: number) => {
+            frameQueueDrain.onRefresh(timestamp);
             // Report this refresh to the worker, which runs core frames just
             // before refreshes. A frame drawn half a refresh or more after the
             // one it was run for arrived late.
@@ -628,7 +631,10 @@ export const GameWindow: React.FC = () => {
             const frame = pendingFrameRef.current;
             if (frame && rendererRef.current) {
               pendingFrameRef.current = null;
-              rendererRef.current.renderFrame(frame);
+              const locked = frame.targetTime !== undefined;
+              if (!locked || !frameQueueDrain.shouldHoldBack()) {
+                rendererRef.current.renderFrame(frame);
+              }
             }
             rafIdRef.current = requestAnimationFrame(renderLoop);
           };
