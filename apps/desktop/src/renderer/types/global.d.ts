@@ -193,7 +193,6 @@ export interface GamelordAPI {
   // Whether the main process initialized Sentry (renderer SDK is gated on it)
   sentryEnabled: boolean;
 
-  // Game input (native mode)
   notifyGameWindowReady: () => void;
   prefersReducedMotion: boolean;
   notifyLaunchCoverPainted: () => void;
@@ -202,8 +201,6 @@ export interface GamelordAPI {
     started: () => void;
     landed: () => void;
   };
-  gameInput: (port: number, id: number, pressed: boolean) => void;
-  gameInputAnalog: (port: number, index: number, id: number, value: number) => void;
 
   // Signal to the main process that the renderer has loaded and is ready to show.
   contentReady: () => void;

@@ -3,7 +3,7 @@ import { SENTRY_ENABLED_ARG } from "./types/sentry";
 import { GAME_FRAME_PORT_MESSAGE } from "./types/gameFramePort";
 import { REDUCED_MOTION_ARG } from "./types/launchFlight";
 
-// Hands the worker's video and audio port to the page. It goes through
+// Hands the worker's video, audio and input port to the page. It goes through
 // window.postMessage because contextBridge would copy every frame.
 ipcRenderer.on("game:frame-port", (event) => {
   window.postMessage(GAME_FRAME_PORT_MESSAGE, "*", event.ports);
@@ -90,13 +90,8 @@ contextBridge.exposeInMainWorld("gamelord", {
   // Run one frame and return video+audio data (called from requestAnimationFrame)
   tick: () => ipcRenderer.invoke("game:tick"),
 
-  // Game input forwarding (native mode)
   notifyGameWindowReady: () => ipcRenderer.send("game:renderer-ready"),
   notifyLaunchCoverPainted: () => ipcRenderer.send("game:cover-painted"),
-  gameInput: (port: number, id: number, pressed: boolean) =>
-    ipcRenderer.send("game:input", port, id, pressed),
-  gameInputAnalog: (port: number, index: number, id: number, value: number) =>
-    ipcRenderer.send("game:input-analog", port, index, id, value),
 
   // Event listeners
   on: (channel: string, callback: (...args: Array<unknown>) => void) => {

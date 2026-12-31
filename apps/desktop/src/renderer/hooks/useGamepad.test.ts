@@ -240,6 +240,41 @@ describe("useGamepad", () => {
     expect(gameInput).toHaveBeenCalledWith(0, LIBRETRO_BUTTON.START, false);
   });
 
+  it("centers the sticks on gamepad disconnect", () => {
+    const gameInputAnalog = vi.fn();
+    mockGamepads[0] = createMockGamepad(0, { axes: [1, 0, 0, -1] });
+    renderHook(() => useGamepad({ enabled: true, gameInput, gameInputAnalog }));
+    act(() => tickPolling());
+    expect(gameInputAnalog).toHaveBeenCalledWith(0, 0, 0, 32_767);
+    gameInputAnalog.mockClear();
+
+    act(() => {
+      window.dispatchEvent(createGamepadEvent("gamepaddisconnected", createMockGamepad(0)));
+    });
+    expect(gameInputAnalog.mock.calls).toEqual([
+      [0, 0, 0, 0],
+      [0, 0, 1, 0],
+      [0, 1, 0, 0],
+      [0, 1, 1, 0],
+    ]);
+  });
+
+  it("releases buttons when the window is hidden, and presses held ones again after", () => {
+    mockGamepads[0] = createMockGamepad(0, { buttons: [{ pressed: true, value: 1 }] });
+    renderHook(() => useGamepad({ enabled: true, gameInput }));
+    act(() => tickPolling());
+    gameInput.mockClear();
+
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(gameInput.mock.calls).toEqual([[0, LIBRETRO_BUTTON.B, false]]);
+
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    act(() => tickPolling());
+    expect(gameInput).toHaveBeenLastCalledWith(0, LIBRETRO_BUTTON.B, true);
+  });
+
   it("ignores gamepads with non-standard mapping", () => {
     const nonStandardGamepad = {
       ...createMockGamepad(0, {

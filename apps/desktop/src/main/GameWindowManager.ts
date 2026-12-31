@@ -48,7 +48,6 @@ export class GameWindowManager extends EventEmitter {
   private trackingIntervals = new Map<string, ReturnType<typeof setInterval>>();
   private frameIntervals = new Map<string, ReturnType<typeof setInterval>>();
   private readonly preloadPath: string;
-  private activeWorkerClient: EmulationWorkerClient | null = null;
   /** Loading in the background for the launch in progress. */
   private pendingFlight: LaunchFlight | null = null;
   /** Windows that have completed their shutdown animation and are ready to be destroyed. */
@@ -206,7 +205,7 @@ export class GameWindowManager extends EventEmitter {
       hasHeroTransition: flight !== null,
       sendInitialState: () => {
         // Connect the worker straight to this window, so main process work
-        // can't delay video and audio.
+        // can't delay video, audio or input.
         const { port1, port2 } = new MessageChannelMain();
         workerClient.attachFramePort(port1);
         gameWindow.webContents.postMessage("game:frame-port", null, [port2]);
@@ -255,8 +254,6 @@ export class GameWindowManager extends EventEmitter {
           }
         });
     }
-
-    this.activeWorkerClient = workerClient;
 
     // Forward fatal errors to renderer
     workerClient.on("error", (err: { message: string; fatal: boolean }) => {
@@ -320,7 +317,6 @@ export class GameWindowManager extends EventEmitter {
         this.shutdownTimeouts.delete(windowId);
       }
       this.readyToCloseWindows.delete(windowId);
-      this.activeWorkerClient = null;
       this.gameWindows.delete(game.id);
 
       // Shut down the utility process now that the window is gone.
@@ -622,18 +618,6 @@ export class GameWindowManager extends EventEmitter {
         });
       }
     });
-
-    // Input forwarding from renderer to emulation worker
-    ipcMain.on("game:input", (_event, port: number, id: number, pressed: boolean) => {
-      this.activeWorkerClient?.setInput(port, id, pressed);
-    });
-
-    ipcMain.on(
-      "game:input-analog",
-      (_event, port: number, index: number, id: number, value: number) => {
-        this.activeWorkerClient?.setInputAnalog(port, index, id, value);
-      },
-    );
   }
 
   destroy(): void {
@@ -646,7 +630,6 @@ export class GameWindowManager extends EventEmitter {
     this.readyToCloseWindows.clear();
 
     this.closeAllGameWindows();
-    this.activeWorkerClient = null;
     ipcMain.removeAllListeners("game-window:minimize");
     ipcMain.removeAllListeners("game-window:maximize");
     ipcMain.removeAllListeners("game-window:close");
@@ -654,7 +637,5 @@ export class GameWindowManager extends EventEmitter {
     ipcMain.removeAllListeners("game-window:set-click-through");
     ipcMain.removeAllListeners("game-window:set-traffic-light-visible");
     ipcMain.removeAllListeners("game-window:ready-to-close");
-    ipcMain.removeAllListeners("game:input");
-    ipcMain.removeAllListeners("game:input-analog");
   }
 }
