@@ -3,6 +3,8 @@ import { cn } from "../../utils";
 import { TVStatic } from "../TVStatic";
 
 export interface LaunchArtProps {
+  /** Drawn on top of the art, inside its corners. */
+  children?: React.ReactNode;
   className?: string;
   /** Cover art URL. Without one, the art is TV static with the title, like the game's card. */
   coverArt?: string;
@@ -15,7 +17,14 @@ export interface LaunchArtProps {
  * The picture that travels from the library card to the game window. Both windows
  * draw it with this component so the handover between them can't be seen.
  */
-export const LaunchArt: React.FC<LaunchArtProps> = ({ className, coverArt, ref, style, title }) => (
+export const LaunchArt: React.FC<LaunchArtProps> = ({
+  children,
+  className,
+  coverArt,
+  ref,
+  style,
+  title,
+}) => (
   <div className={cn("overflow-hidden bg-black", className)} ref={ref} style={style}>
     {coverArt ? (
       <img alt="" className="h-full w-full object-cover" src={coverArt} />
@@ -27,6 +36,7 @@ export const LaunchArt: React.FC<LaunchArtProps> = ({ className, coverArt, ref, 
         </div>
       </>
     )}
+    {children}
   </div>
 );
 

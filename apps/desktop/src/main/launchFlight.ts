@@ -12,6 +12,8 @@ interface FlyOptions {
   coverArt?: string;
   /** Card position in screen coordinates. */
   from: LaunchFlightBounds;
+  /** The art darkens into a switched-off CRT as it lands. */
+  landsAsGlass: boolean;
   /** Called when the art covers the card, so the library can hide it. */
   onStarted: () => void;
   title: string;
@@ -82,7 +84,7 @@ export class LaunchFlight {
   }
 
   /** Resolves when the art covers `to`, or when the flight couldn't happen in time. */
-  async fly({ coverArt, from, onStarted, title, to }: FlyOptions): Promise<void> {
+  async fly({ coverArt, from, landsAsGlass, onStarted, title, to }: FlyOptions): Promise<void> {
     const landed = new Promise<void>((resolve) => {
       this.listen("launch-flight:landed", resolve);
       this.window.once("closed", () => resolve());
@@ -102,7 +104,13 @@ export class LaunchFlight {
         x: bounds.x - origin.x,
         y: bounds.y - origin.y,
       });
-      const plan: LaunchFlightPlan = { coverArt, from: place(from), title, to: place(to) };
+      const plan: LaunchFlightPlan = {
+        coverArt,
+        from: place(from),
+        landsAsGlass,
+        title,
+        to: place(to),
+      };
       this.window.showInactive();
       this.window.webContents.send("launch-flight:start", plan);
     });

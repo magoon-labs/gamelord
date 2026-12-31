@@ -53,7 +53,7 @@ const leavesTheGame: Story["play"] = async ({ args, canvas }) => {
 
 /** The cover holds until the window is ready to power on. */
 export const CoverWaiting: Story = {
-  args: { onCoverPainted: fn(), started: false, variant: "crt" },
+  args: { onCoverPainted: fn(), started: false, variant: "crossfade" },
   play: async ({ args, canvas }) => {
     await waitFor(() => expect(args.onCoverPainted).toHaveBeenCalledOnce());
     await expect(args.onComplete).not.toHaveBeenCalled();
@@ -66,7 +66,23 @@ export const CoverWaitingWithoutArt: Story = {
   args: { ...CoverWaiting.args, coverArt: undefined },
 };
 
-export const CrtPowerOn: Story = { args: { variant: "crt" }, play: leavesTheGame };
+/** CRT systems wait as a switched-off screen, with no art behind the line. */
+export const GlassWaiting: Story = {
+  args: { ...CoverWaiting.args, variant: "crt" },
+  play: async (context) => {
+    await CoverWaiting.play?.(context);
+    await expect(context.canvas.getByTestId("crt-glass")).toBeVisible();
+    await expect(context.canvasElement.querySelector("img")).toBeNull();
+  },
+};
+
+export const CrtPowerOn: Story = {
+  args: { variant: "crt" },
+  play: async (context) => {
+    await leavesTheGame(context);
+    await expect(context.canvas.queryByTestId("crt-glass")).toBeNull();
+  },
+};
 
 export const HandheldCrossfade: Story = { args: { variant: "crossfade" }, play: leavesTheGame };
 
@@ -76,7 +92,7 @@ const onLanded = fn();
 const onStarted = fn();
 
 export const ArtFlight: Story = {
-  args: { variant: "crt" },
+  args: { variant: "crossfade" },
   play: async ({ canvasElement }) => {
     await waitFor(() => expect(onLanded).toHaveBeenCalledOnce(), { timeout: 2000 });
     await expect(onStarted).toHaveBeenCalledOnce();
@@ -88,7 +104,7 @@ export const ArtFlight: Story = {
     await expect(landed?.height).toBeCloseTo(TO.height);
     await expect((landed?.x ?? 0) - (origin?.x ?? 0)).toBeCloseTo(TO.x);
   },
-  render: ({ coverArt, title }) => {
+  render: ({ coverArt, title, variant }) => {
     onLanded.mockClear();
     onStarted.mockClear();
     return (
@@ -96,6 +112,7 @@ export const ArtFlight: Story = {
         <LaunchFlight
           coverArt={coverArt}
           from={FROM}
+          landsAsGlass={variant === "crt"}
           onLanded={onLanded}
           onStarted={onStarted}
           title={title}
@@ -109,4 +126,16 @@ export const ArtFlight: Story = {
 export const ArtFlightWithoutArt: Story = {
   ...ArtFlight,
   args: { ...ArtFlight.args, coverArt: undefined },
+};
+
+/** On CRT systems the art has fully become dark glass by the time it lands. */
+export const ArtFlightToGlass: Story = {
+  ...ArtFlight,
+  args: { ...ArtFlight.args, variant: "crt" },
+  play: async (context) => {
+    const glass = context.canvas.getByTestId("crt-glass");
+    await expect(getComputedStyle(glass).opacity).toBe("0");
+    await ArtFlight.play?.(context);
+    await expect(getComputedStyle(glass).opacity).toBe("1");
+  },
 };

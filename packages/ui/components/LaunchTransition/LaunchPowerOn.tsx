@@ -1,8 +1,9 @@
 import React, { useEffect, useRef } from "react";
+import { CrtGlass } from "./CrtGlass";
 import { LaunchArt, whenArtPainted } from "./LaunchArt";
 
 /**
- * - `crt`: a bright line ignites across the art, then opens to the live game.
+ * - `crt`: black glass holds for a moment, then a bright line ignites on it and opens to the live game.
  * - `crossfade`: the art fades out over whatever is behind it (the LCD power-on).
  * - `fade`: a plain fade from black, for reduced motion.
  */
@@ -19,13 +20,22 @@ export interface LaunchPowerOnProps {
   variant: LaunchPowerOnVariant;
 }
 
-const DURATION: Record<LaunchPowerOnVariant, number> = { crossfade: 220, crt: 640, fade: 200 };
-
+/** How long the glass stays dark after the window is ready, so it registers as a switched-off TV. */
+const GLASS_HOLD_MS = 140;
 /** The part of the CRT power-on when the beam draws its line, before the picture opens. */
 const IGNITE_MS = 110;
 const OPEN_MS = 300;
+/** The overbright picture settling, which starts as the glass opens. */
+const SETTLE_MS = 530;
+const OPEN_AT_MS = GLASS_HOLD_MS + IGNITE_MS;
 
-/** Covers the game with its launch art, then gives way to the live game behind it. */
+const DURATION: Record<LaunchPowerOnVariant, number> = {
+  crossfade: 220,
+  crt: OPEN_AT_MS + SETTLE_MS,
+  fade: 200,
+};
+
+/** Covers the game with its launch art, or with dark glass on a CRT, then gives way to the live game behind it. */
 export const LaunchPowerOn: React.FC<LaunchPowerOnProps> = ({
   coverArt,
   onComplete,
@@ -63,7 +73,7 @@ export const LaunchPowerOn: React.FC<LaunchPowerOnProps> = ({
   const isCrt = variant === "crt";
   const play = (animation: string) => (started ? `${animation} both` : undefined);
   const fadeOut = play(`launch-fade-out ${DURATION[variant]}ms ease-out`);
-  const edgeTiming = `${OPEN_MS}ms cubic-bezier(.2,.8,.2,1) ${IGNITE_MS}ms`;
+  const edgeTiming = `${OPEN_MS}ms cubic-bezier(.2,.8,.2,1) ${OPEN_AT_MS}ms`;
 
   return (
     <div
@@ -76,22 +86,22 @@ export const LaunchPowerOn: React.FC<LaunchPowerOnProps> = ({
         <div
           className="absolute inset-0"
           style={{
-            animation: play(
-              `launch-fade-out ${DURATION.crt - IGNITE_MS}ms ease-out ${IGNITE_MS}ms`,
-            ),
+            animation: play(`launch-fade-out ${SETTLE_MS}ms ease-out ${OPEN_AT_MS}ms`),
             background:
               "repeating-linear-gradient(0deg, transparent 0 2px, rgba(0,0,0,.35) 2px 4px), radial-gradient(ellipse at center, rgba(190,225,255,.6), rgba(60,130,200,.2) 75%)",
           }}
         />
       )}
 
-      {variant === "fade" ? (
+      {isCrt && <CrtGlass style={{ animation: play(`launch-crt-open ${edgeTiming}`) }} />}
+      {variant === "fade" && (
         <div className="absolute inset-0 bg-black" style={{ animation: fadeOut }} />
-      ) : (
+      )}
+      {variant === "crossfade" && (
         <LaunchArt
           className="absolute inset-0"
           coverArt={coverArt}
-          style={{ animation: isCrt ? play(`launch-crt-open ${edgeTiming}`) : fadeOut }}
+          style={{ animation: fadeOut }}
           title={title}
         />
       )}
@@ -113,7 +123,7 @@ export const LaunchPowerOn: React.FC<LaunchPowerOnProps> = ({
             <div
               className="absolute inset-x-0 top-1/2 -mt-px h-[2px] bg-white"
               style={{
-                animation: play(`launch-crt-ignite ${IGNITE_MS}ms ease-out`),
+                animation: play(`launch-crt-ignite ${IGNITE_MS}ms ease-out ${GLASS_HOLD_MS}ms`),
                 boxShadow: "0 0 20px 5px rgba(255,255,255,.8), 0 0 40px 10px rgba(100,200,255,.5)",
               }}
             />

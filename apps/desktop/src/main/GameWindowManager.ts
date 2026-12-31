@@ -244,6 +244,7 @@ export class GameWindowManager extends EventEmitter {
         .fly({
           coverArt: game.coverArt,
           from: cardScreenBounds,
+          landsAsGlass: getDisplayType(game.systemId) === "crt",
           onStarted: () => onAirborneChange?.(true),
           title: game.title,
           to: finalBounds,

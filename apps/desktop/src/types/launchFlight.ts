@@ -12,6 +12,8 @@ export interface LaunchFlightBounds {
 export interface LaunchFlightPlan {
   coverArt?: string;
   from: LaunchFlightBounds;
+  /** CRT systems: the art darkens into a switched-off screen as it lands. */
+  landsAsGlass: boolean;
   title: string;
   to: LaunchFlightBounds;
 }

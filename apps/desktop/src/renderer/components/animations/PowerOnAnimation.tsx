@@ -17,7 +17,7 @@ interface PowerOnAnimationProps {
 }
 
 /**
- * Covers the game with its launch art, then powers on in the style of the
+ * Covers the game with its launch art (or dark glass, for a CRT), then powers on in the style of the
  * original system's display. Reduced motion gets a plain fade.
  */
 export const PowerOnAnimation: React.FC<PowerOnAnimationProps> = ({
