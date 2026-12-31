@@ -51,8 +51,8 @@ fn pad_bit(key: ui.KeyIn) -> Option<u32> {
         .Right => .Some(7)
         .Enter => .Some(3)
         .Backspace => .Some(2)
-        // 'z' is B and 'x' is A.
-        .Char { ch } => if ch == 122u32 || ch == 90u32 { .Some(0) } else if ch == 120u32 || ch == 88u32 { .Some(8) } else { .None }
+        // 'z' is A and 'x' is B, as in the Electron app.
+        .Char { ch } => if ch == 122u32 || ch == 90u32 { .Some(8) } else if ch == 120u32 || ch == 88u32 { .Some(0) } else { .None }
         _ => .None
     }
 }
@@ -400,6 +400,12 @@ pub fn main() -> u8 {
         std.sys.Stdio.eprintln("$frames frames ($uploads uploaded) in $elapsed_ms ms; $late late by >25% of a frame; worst ${worst_late_ns / 1000} us")
         0
     }
+}
+
+test "Z is A and X is B, as in the Electron app" {
+    // libretro numbers B 0 and A 8. Capitals arrive while Shift or Caps Lock is on.
+    assert pad_bit(.Char { ch: 122 }) == .Some(8) && pad_bit(.Char { ch: 90 }) == .Some(8)
+    assert pad_bit(.Char { ch: 120 }) == .Some(0) && pad_bit(.Char { ch: 88 }) == .Some(0)
 }
 
 test "keys that are not mapped are left for the toolkit" {
