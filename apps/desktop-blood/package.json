@@ -2,7 +2,7 @@
   "name": "@gamelord/desktop-blood",
   "version": "0.1.0",
   "private": true,
-  "description": "Native GameLord player written in Blood, an experimental alternative to the Electron app",
+  "description": "Native GameLord written in Blood, an experimental alternative to the Electron app",
   "scripts": {
     "player:build": "./build-patched.sh",
     "player:start": "./gamelord-player"

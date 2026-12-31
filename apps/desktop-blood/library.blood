@@ -1,0 +1,301 @@
+/// The library window: the games GameLord already knows, read from the Electron app's files and
+/// never written. A game starts in a player window of its own, like in the Electron app.
+namespace gamelord_player.library
+
+/// A game in the Electron app's `library.json`. Its other fields are ignored.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Game {
+    title: str
+    system_id: str
+    rom_path: str
+    cover_art: Option<str>
+    cover_art_aspect_ratio: Option<f64>
+}
+
+/// Systems in the Electron app's order: id, short name, and its cores by preference.
+fn systems() -> Vec<(str, str, str)> {
+    [
+        ("nes", "NES", "fceumm nestopia mesen"),
+        ("snes", "SNES", "snes9x bsnes"),
+        ("genesis", "Genesis", "genesis_plus_gx picodrive"),
+        ("gb", "GB", "gambatte mgba"),
+        ("gbc", "GBC", "gambatte mgba"),
+        ("gba", "GBA", "mgba vba_next"),
+        ("n64", "N64", "mupen64plus_next parallel_n64"),
+        ("psx", "PS1", "pcsx_rearmed mednafen_psx_hw swanstation"),
+        ("psp", "PSP", "ppsspp"),
+        ("nds", "NDS", "desmume"),
+        ("saturn", "Saturn", "mednafen_saturn yabause"),
+        ("gamecube", "GC", "dolphin"),
+        ("arcade", "Arcade", "mame"),
+    ]
+}
+
+@derive(Eq)
+pub enum Msg {
+    /// Show one system's games, or every game for "".
+    Show { system: str }
+    Search { text: str }
+    Play { game: u64 }
+}
+
+pub struct State {
+    games: Vec<Game> = Vec.new()
+    /// The uploaded cover of each game; none while it loads and for games without one.
+    covers: Vec<ui.ImageId> = Vec.new()
+    system: str = ""
+    search: str = ""
+    /// Something the user needs to know, such as why a game didn't start.
+    problem: str = ""
+    /// The game to start once the current message is handled.
+    play: Option<u64> = .None
+}
+
+pub fn parse(text: str) -> Vec<Game> fails { std.json.Bad } { std.json.decode<Vec<Game>>(text)? }
+
+/// The cover's file in `directory`. The library names it `artwork://FILE`.
+pub fn cover_path(directory: str, game: Game) -> Option<str> {
+    let .Some(url) = game.cover_art else { return .None }
+    let scheme = "artwork://"
+    if !url.starts_with(scheme) || url.len() == scheme.len() { return .None }
+    let name = url[scheme.len()..url.len()].clone()
+    if name.contains("/") || name.contains("..") { return .None }
+    .Some("$directory/$name")
+}
+
+
+pub fn shown(s: State, game: Game) -> bool {
+    (s.system == "" || game.system_id == s.system) && std.text.lower(game.title).contains(std.text.lower(s.search))
+}
+
+fn count(games: Vec<Game>, system: str) -> u64 {
+    let n: u64 = 0
+    for game in games { if system == "" || game.system_id == system { n += 1 } }
+    n
+}
+
+/// The first installed core for `system`, in the Electron app's order of preference.
+fn core_for(directory: str, system: str) -> Option<str> needs { std.sys.Fs } {
+    for entry in systems() {
+        if entry.0 != system { continue }
+        for name in entry.2.split(" ") {
+            let path = "$directory/${name}_libretro.so"
+            let found = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+            if found { return .Some(path) }
+        }
+    }
+    .None
+}
+
+const SIDE: f32 = 16.0
+const GAP: f32 = 12.0
+const CARD: f32 = 200.0
+
+fn ink(alpha: f32) -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, alpha) }
+
+fn pill(mut v: ui.View<Msg>, key: str, label: str, chosen: bool, move msg: Msg) {
+    let style = v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 8.0),
+        radius: 6.0,
+        bg: .Some(if chosen { ink(0.95) } else { ink(0.06) }),
+        hover_bg: .Some(if chosen { ink(0.95) } else { ink(0.14) }),
+        color: .Some(if chosen { ui.Color.srgb(10u8, 12u8, 18u8, 1.0) } else { ink(0.85) }),
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM),
+    })
+    v.button_styled(key, label, style, move msg)
+}
+
+fn card(mut v: ui.View<Msg>, game: Game, cover: ui.ImageId, index: u64, width: f32) {
+    let height = width * 0.875
+    let frame = v.style(ui.Style { bg: .Some(ink(0.05)), hover_bg: .Some(ink(0.16)), radius: 8.0, clip_children: true, pad: ui.Insets.xy(0.0, 0.0) })
+    v.col("card-$index", ui.Box { w: .Fixed { pt: width }, style: frame }) { mut v =>
+        v.on_click(Msg.Play { game: index })
+        v.col("art", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, align: .Center, justify: .Center }) { mut v =>
+            if cover.is_none() {
+                let faint = v.style(ui.Style { color: .Some(ink(0.35)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+                v.text("none", "No cover", faint)
+            } else {
+                // The whole cover, as large as fits.
+                let aspect = (game.cover_art_aspect_ratio ?? 1.0).to_f32()
+                let size = if width > height * aspect { ui.Size { w: height * aspect, h: height } } else { ui.Size { w: width, h: width / aspect } }
+                let fade = v.style(ui.Style { fade_enter: true })
+                v.image_styled("cover", size, cover, fade)
+            }
+        }
+        let caption = v.style(ui.Style { color: .Some(ink(0.92)), font: ui.Font.sized(14.0, ui.FACE_MEDIUM), pad: ui.Insets.xy(10.0, 8.0) })
+        v.text("title", game.title, caption)
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let page = v.style(ui.Style { bg: .Some(ui.Color.srgb(10u8, 12u8, 18u8, 1.0)) })
+    let width = v.width() - 2.0 * SIDE
+    v.col("library", ui.Box { h: .Fill, style: page }) { mut v =>
+        v.row("head", ui.Box { align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(SIDE, 14.0) }) { mut v =>
+            let heading = v.style(ui.Style { color: .Some(ink(1.0)), font: ui.Font.sized(24.0, ui.FACE_BOLD) })
+            v.text("title", "Library", heading)
+            let box = v.style(ui.Style { bg: .Some(ink(0.08)), color: .Some(ink(0.95)), radius: 6.0, pad: ui.Insets.xy(10.0, 6.0) })
+            v.field("search", "Search games", s.search, ui.FieldSpec { w: .Fixed { pt: 280.0 }, style: box }) { move text => Msg.Search { text } }
+        }
+        v.row("systems", ui.Box { gap: 8.0, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
+            pill(mut v, "all", "All (${count(s.games, "")})", s.system == "", Msg.Show { system: "" })
+            for entry in systems() {
+                let n = count(s.games, entry.0)
+                if n > 0 { pill(mut v, entry.0, "${entry.1} ($n)", s.system == entry.0, Msg.Show { system: entry.0.clone() }) }
+            }
+        }
+        if s.problem != "" {
+            v.row("notice", ui.Box { pad: ui.Insets.xy(SIDE, 12.0) }) { mut v =>
+                let alert = v.style(ui.Style { color: .Some(ui.Color.srgb(255u8, 150u8, 140u8, 1.0)), font: ui.Font.sized(14.0, ui.FACE_MEDIUM), fade_enter: true })
+                v.text("problem", s.problem, alert)
+            }
+        }
+        v.scroll("games", ui.Box { h: .Fill, gap: GAP, pad: ui.Insets.xy(SIDE, 16.0) }) { mut v =>
+            let columns = std.num.max(((width + GAP) / (CARD + GAP)).to_u64(), 1)
+            let card_width = (width - GAP * (columns - 1).to_f32()) / columns.to_f32()
+            let visible: Vec<u64> = Vec.new()
+            for i in 0..s.games.len() { if shown(s, s.games[i]) { visible.push(i) } }
+            if visible.is_empty() {
+                let faint = v.style(ui.Style { color: .Some(ink(0.5)), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+                v.text("empty", if s.games.is_empty() { "No games yet. Add them in the GameLord app." } else { "No games match." }, faint)
+            }
+            let rows = (visible.len() + columns - 1) / columns
+            for r in 0..rows {
+                v.row_ix(r, ui.Box { gap: GAP }) { mut v =>
+                    for at in r * columns..std.num.min((r + 1) * columns, visible.len()) {
+                        let i = visible[at]
+                        card(mut v, s.games[i], s.covers[i], i, card_width)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Show { system } => s.system = system
+        .Search { text } => s.search = text
+        .Play { game } => {
+            s.problem = ""
+            s.play = .Some(game)
+        }
+    }
+}
+
+/// Starts `game` in a player of its own, which outlives this window. Returns what went wrong, if
+/// anything did.
+fn play(cores: str, game: Game) -> str needs { std.sys.Fs, std.sys.Process } {
+    let .Some(core) = core_for(cores, game.system_id) else {
+        return "${game.title} needs a core that isn't installed. Play it once in the GameLord app to download one."
+    }
+    let present = try { std.sys.Fs.exists(game.rom_path)? } catch { std.sys.IoError { .. } => false }
+    if !present { return "The file for ${game.title} is missing: ${game.rom_path}" }
+    let command = std.sys.command("/proc/self/exe")
+    std.sys.arg(mut command, core)
+    std.sys.arg(mut command, game.rom_path)
+    try {
+        let child = std.sys.spawn_io(command, std.sys.SpawnOptions { detached: true, stdout: .Inherit, stderr: .Inherit, ..std.sys.SpawnOptions.piped() })?
+        match std.sys.IoChild.detach(move child) {
+            .Ok { .. } => ""
+            .Err { error: std.sys.IoDetachError { child, .. } } => {
+                child.abort()
+                "${game.title} couldn't be started."
+            }
+        }
+    } catch {
+        std.sys.IoError { .. } => "${game.title} couldn't be started."
+    }
+}
+
+/// Opens the library window and runs until it closes.
+pub fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
+    let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? "${std.sys.Env.var("HOME") ?? "."}/.config"
+    let data = "$config/GameLord"
+    let state = State {}
+    try {
+        if std.sys.Fs.exists("$data/library.json")? {
+            state.games = parse(std.sys.Fs.read_text("$data/library.json")?)?
+        }
+    } catch {
+        std.sys.IoError { .. } => state.problem = "The library couldn't be read: $data/library.json"
+        std.json.Bad { .. } => state.problem = "The library file is damaged: $data/library.json"
+        std.Malformed { .. } => state.problem = "The library file is damaged: $data/library.json"
+    }
+    for _ in 0..state.games.len() { state.covers.push(ui.ImageId.none()) }
+    let next_cover: u64 = 0
+    let runner = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer runner.close()
+    while runner.next(
+        mut state,
+        { s, mut shell =>
+            shell.window(ui.app.MAIN, "GameLord", 1280.0, 800.0)
+            // Keeps turns coming while covers are still loading.
+            if next_cover < s.games.len() { shell.at("covers", 0, Msg.Show { system: s.system.clone() }) }
+        },
+        { _id, s, mut v => draw(s, mut v) },
+        { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) },
+    ) {
+        if state.play is .Some(game) {
+            state.play = .None
+            state.problem = play("$data/cores", state.games[game])
+            runner.invalidate(ui.app.MAIN)
+        }
+        // One cover per turn, so a large library never holds the window up.
+        if next_cover < state.games.len() && runner.window(ui.app.MAIN) is .Some(_) {
+            if cover_path("$data/artwork", state.games[next_cover]) is .Some(path) {
+                try {
+                    let picture = image.decode(std.sys.Fs.read(path)?.view_of(), image.Caps.default())?
+                    let _ = runner.with_window(ui.app.MAIN) { mut window =>
+                        state.covers[next_cover] = window.replace_image(ui.ImageId.none(), picture.pixels.view_of(), picture.w.to_u64(), picture.h.to_u64())
+                    }
+                } catch {
+                    // The card shows "No cover".
+                    _ => std.sys.Stdio.eprintln("warning: couldn't read the cover $path")
+                }
+            }
+            next_cover += 1
+            runner.invalidate(ui.app.MAIN)
+        }
+    }
+    0
+}
+
+const SAMPLE: str = "[{\"id\":\"a\",\"title\":\"Lawn Mower\",\"systemId\":\"nes\",\"romPath\":\"/r/a.nes\",\"coverArt\":\"artwork://a.png\",\"coverArtAspectRatio\":1.143,\"favorite\":true},{\"id\":\"b\",\"title\":\"Other\",\"systemId\":\"gb\",\"romPath\":\"/r/b.gb\"}]"
+
+test "a damaged library is refused, and unknown fields and missing covers are fine" {
+    let damaged = try parse("[{\"title\":")
+    assert damaged.is_err()
+    let games = parse(SAMPLE)?
+    assert games.len() == 2 && games[0].title == "Lawn Mower" && games[1].cover_art is .None
+}
+
+test "a cover stays inside the artwork folder" {
+    let games = parse(SAMPLE)?
+    assert cover_path("/art", games[0]) == .Some("/art/a.png")
+    assert cover_path("/art", games[1]) is .None
+    for url in ["artwork://", "artwork://../library.json", "artwork://x/y.png", "https://example.com/a.png"] {
+        let game = games[0].clone()
+        game.cover_art = .Some(url.clone())
+        assert cover_path("/art", game) is .None
+    }
+}
+
+test "search ignores case and works within the chosen system" {
+    let state = State { games: parse(SAMPLE)? }
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut state, Msg.Search { text: "MOWER" }, mut cmds)
+    assert shown(state, state.games[0]) && !shown(state, state.games[1])
+    update(mut state, Msg.Show { system: "gb" }, mut cmds)
+    assert !shown(state, state.games[0])
+    update(mut state, Msg.Search { text: "" }, mut cmds)
+    assert shown(state, state.games[1])
+}
+
+test "a game that can't start says why" {
+    provide { std.sys.Host } {
+        let games = parse(SAMPLE)?
+        assert play("/nonexistent", games[0]).contains("core that isn't installed")
+    }
+}
