@@ -219,7 +219,6 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
           disabled
             ? "pointer-events-none opacity-50"
             : "hover:scale-[1.15] hover:z-10 cursor-pointer",
-          isAirborne && "game-card-airborne",
           isLaunching && "game-card-active cursor-wait z-10 scale-[1.15]",
           className,
         )}
@@ -233,13 +232,13 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
         tabIndex={0}
         title={game.title}
       >
-        <CardContent
-          className={cn(
-            "p-0 game-card-inner transition-opacity",
-            isAirborne ? "opacity-0 duration-0" : "duration-500",
-          )}
-        >
-          <div className="relative bg-muted overflow-hidden h-full">
+        <CardContent className="p-0 game-card-inner bg-card">
+          <div
+            className={cn(
+              "relative bg-muted overflow-hidden h-full transition-opacity",
+              isAirborne ? "opacity-0 duration-0" : "duration-500",
+            )}
+          >
             {/*
              * Cover art image — ALWAYS in the DOM so React never has to mount/
              * unmount it during animation. Hidden via opacity-0 until the

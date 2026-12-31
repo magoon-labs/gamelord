@@ -364,11 +364,6 @@ body {
   );
 }
 
-/* The cover art has flown off to the game window, leaving an empty slot. */
-.game-card-border.game-card-airborne::before {
-  display: none;
-}
-
 /* Soft outer glow — adapts to light/dark mode */
 .game-card-border:hover,
 .game-card-border:focus-within,
