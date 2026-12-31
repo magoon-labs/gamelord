@@ -436,7 +436,7 @@ describe("ArtworkService", () => {
       await service.setCredentials("user", "pass");
 
       mockFetchByHash.mockRejectedValue(
-        new ScreenScraperError("Invalid username or password.", 401, "auth-failed"),
+        new ScreenScraperError("Invalid username or password.", 403, "auth-failed"),
       );
 
       await expect(service.syncGame("game1")).rejects.toThrow("Invalid username or password.");
@@ -763,20 +763,54 @@ describe("ArtworkService", () => {
       );
     });
 
-    it("falls through to name search on non-auth errors from hash lookup", async () => {
+    it("falls back to name search when the hash lookup times out", async () => {
       const game = makeGame();
       const service = new ArtworkService(createMockLibraryService([game]));
       await flushPromises();
       await service.setCredentials("user", "pass");
 
-      // Hash lookup times out, but name search succeeds
       mockFetchByHash.mockRejectedValue(new ScreenScraperError("Timed out", 0, "timeout"));
-      mockFetchByName.mockResolvedValue(null);
+      mockFetchByName.mockResolvedValue({
+        media: { boxArt2d: "https://screenscraper.fr/medias/box2d.png" },
+        title: "Some Game",
+      });
+      vi.spyOn(service, "downloadArtwork").mockResolvedValue(
+        "/tmp/gamelord-test/artwork/game1.png",
+      );
 
-      // Should not throw — timeout on hash is recoverable
-      const result = await service.syncGame("game1");
-      expect(result).toBe(false);
-      expect(mockFetchByName).toHaveBeenCalled();
+      await expect(service.syncGame("game1")).resolves.toBe(true);
+    });
+
+    it.each([
+      "timeout",
+      "network-error",
+      "rate-limited",
+      "quota-exceeded",
+      "service-unavailable",
+      "app-rejected",
+      "parse-error",
+    ] as const)("does not mark a game not found when a lookup fails with %s", async (errorCode) => {
+      const libraryService = createMockLibraryService([makeGame()]);
+      const service = new ArtworkService(libraryService);
+      await flushPromises();
+      await service.setCredentials("user", "pass");
+      const failure = new ScreenScraperError("boom", 0, errorCode);
+
+      // Both lookups fail
+      mockFetchByHash.mockRejectedValue(failure);
+      mockFetchByName.mockRejectedValue(failure);
+      await expect(service.syncGame("game1")).rejects.toMatchObject({ errorCode });
+
+      // Only the name search fails
+      mockFetchByHash.mockResolvedValue(null);
+      await expect(service.syncGame("game1")).rejects.toMatchObject({ errorCode });
+
+      // Only the hash lookup fails, so its answer is still unknown
+      mockFetchByHash.mockRejectedValue(failure);
+      mockFetchByName.mockResolvedValue(null);
+      await expect(service.syncGame("game1")).rejects.toMatchObject({ errorCode });
+
+      expect(libraryService.updateGame).not.toHaveBeenCalled();
     });
   });
 
@@ -792,12 +826,12 @@ describe("ArtworkService", () => {
       expect(result.error).toBeUndefined();
     });
 
-    it("returns valid: false with auth-failed errorCode on 401", async () => {
+    it("returns valid: false with auth-failed errorCode on 403", async () => {
       const service = new ArtworkService(createMockLibraryService());
       await flushPromises();
 
       mockValidateCredentials.mockRejectedValue(
-        new ScreenScraperError("Invalid username or password.", 401, "auth-failed"),
+        new ScreenScraperError("Invalid username or password.", 403, "auth-failed"),
       );
 
       const result = await service.validateCredentials("baduser", "badpass");
@@ -978,7 +1012,7 @@ describe("ArtworkService", () => {
       await service.setCredentials("baduser", "badpass");
 
       mockFetchByHash.mockRejectedValue(
-        new ScreenScraperError("Invalid username or password.", 401, "auth-failed"),
+        new ScreenScraperError("Invalid username or password.", 403, "auth-failed"),
       );
 
       const progressEvents: Array<ArtworkProgress> = [];
@@ -998,45 +1032,73 @@ describe("ArtworkService", () => {
       expect(errorEvent.errorCode).toBe("auth-failed");
     });
 
-    it("continues batch on non-auth errors", async () => {
-      const games = [
-        makeGame({ id: "game1", title: "Game 1" }),
-        makeGame({ id: "game2", title: "Game 2" }),
-      ];
-      const service = new ArtworkService(createMockLibraryService(games));
+    /** A service with five uncovered games and an account. */
+    async function createBatchService() {
+      const games = Array.from({ length: 5 }, (_, i) =>
+        makeGame({ id: `game${i + 1}`, title: `Game ${i + 1}` }),
+      );
+      const libraryService = createMockLibraryService(games);
+      const service = new ArtworkService(libraryService);
       await flushPromises();
       await service.setCredentials("user", "pass");
+      return { libraryService, service };
+    }
 
-      // Timeout errors should NOT stop the batch
-      mockFetchByHash.mockRejectedValue(new ScreenScraperError("Timed out", 0, "timeout"));
-      mockFetchByName.mockResolvedValue(null);
+    it.each(["app-rejected", "quota-exceeded", "auth-failed"] as const)(
+      "stops at the first %s and reports it as the reason",
+      async (errorCode) => {
+        const { libraryService, service } = await createBatchService();
+        mockFetchByHash.mockRejectedValue(new ScreenScraperError("boom", 0, errorCode));
+
+        const status = await service.syncAllGames();
+
+        expect(status).toMatchObject({ errors: 1, processed: 1, stoppedBy: errorCode });
+        expect(libraryService.updateGameBatched).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(["timeout", "network-error", "rate-limited", "service-unavailable"] as const)(
+      "gives up after three games in a row fail with %s",
+      async (errorCode) => {
+        const { libraryService, service } = await createBatchService();
+        const failure = new ScreenScraperError("boom", 0, errorCode);
+        mockFetchByHash.mockRejectedValue(failure);
+        mockFetchByName.mockRejectedValue(failure);
+
+        const status = await service.syncAllGames();
+
+        expect(status).toMatchObject({ errors: 3, notFound: 0, stoppedBy: errorCode });
+        expect(libraryService.updateGameBatched).not.toHaveBeenCalled();
+      },
+    );
+
+    it("keeps going when failures are not consecutive", async () => {
+      const { service } = await createBatchService();
+      const failure = new ScreenScraperError("Timed out", 0, "timeout");
+      mockFetchByHash
+        .mockRejectedValueOnce(failure)
+        .mockRejectedValueOnce(failure)
+        .mockResolvedValueOnce(null)
+        .mockRejectedValueOnce(failure)
+        .mockRejectedValueOnce(failure);
 
       const status = await service.syncAllGames();
 
-      // Both games should be processed (not-found, since no artwork URL returned)
-      expect(status.processed).toBe(2);
+      expect(status).toMatchObject({ errors: 4, notFound: 1, processed: 5 });
+      expect(status.stoppedBy).toBeUndefined();
     });
 
-    it("emits progress with not-found when API lookups fail with non-auth errors", async () => {
-      const game = makeGame();
-      const service = new ArtworkService(createMockLibraryService([game]));
-      await flushPromises();
-      await service.setCredentials("user", "pass");
+    it("does not start queued games after stopping", async () => {
+      const { service } = await createBatchService();
+      mockFetchByHash.mockImplementation(async () => {
+        await service.syncGames(["game5"]);
+        throw new ScreenScraperError("Quota", 430, "quota-exceeded");
+      });
 
-      // Timeout errors are non-fatal and fall through to name search
-      mockFetchByHash.mockRejectedValue(new ScreenScraperError("Timed out", 0, "timeout"));
-      // Name search also fails with a non-auth error — gets swallowed
-      mockFetchByName.mockRejectedValue(new ScreenScraperError("Timed out", 0, "timeout"));
+      const status = await service.syncAllGames();
 
-      const progressEvents: Array<ArtworkProgress> = [];
-      service.on("progress", (p: ArtworkProgress) => progressEvents.push(p));
-
-      await service.syncAllGames();
-
-      // Game should show as not-found since both lookups failed non-fatally
-      const lastEvent = progressEvents.at(-1);
-      expect(lastEvent).toBeDefined();
-      expect(lastEvent?.phase).toBe("not-found");
+      expect(mockFetchByHash).toHaveBeenCalledTimes(1);
+      expect(status.stoppedBy).toBe("quota-exceeded");
     });
   });
 

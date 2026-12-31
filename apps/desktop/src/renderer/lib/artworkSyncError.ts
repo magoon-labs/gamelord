@@ -1,4 +1,5 @@
 import type { ArtworkSyncBlockingErrorCode } from "@gamelord/ui";
+import type { ArtworkErrorCode } from "../../types/artwork";
 
 /** How a failed artwork sync is surfaced in the library window. */
 export type ArtworkSyncErrorPresentation =
@@ -43,20 +44,85 @@ export function presentSyncError(
     case "rate-limited":
       return {
         kind: "banner",
-        message: "Artwork sync failed: ScreenScraper is rate limiting requests. Try again later.",
+        message: "Artwork sync stopped: ScreenScraper is rate limiting requests. Try again later.",
       };
     case "timeout":
       return {
         kind: "banner",
-        message: "Artwork sync failed: ScreenScraper is not responding. Try again later.",
+        message: "Artwork sync stopped: ScreenScraper is not responding. Try again later.",
       };
     case "network-error":
       return {
         kind: "banner",
         message:
-          "Artwork sync failed: could not connect to ScreenScraper. Check your internet connection.",
+          "Artwork sync stopped: could not connect to ScreenScraper. Check your internet connection.",
+      };
+    case "service-unavailable":
+      return {
+        kind: "banner",
+        message:
+          "Artwork sync stopped: ScreenScraper is busy or closed right now. Try again in a few minutes.",
+      };
+    case "quota-exceeded":
+      return {
+        kind: "banner",
+        message:
+          "Artwork sync stopped: you've reached today's ScreenScraper limit. Open GameLord tomorrow to get the rest.",
+      };
+    case "app-rejected":
+      return {
+        kind: "banner",
+        message:
+          "Artwork sync stopped: ScreenScraper isn't accepting requests from this version of GameLord. This isn't a problem with your account.",
       };
     default:
       return { kind: "banner", message: `Artwork sync failed: ${error}` };
   }
+}
+
+/** What the library window counted during a sync, plus why it stopped early (if it did). */
+export interface ArtworkSyncResults {
+  errors: number;
+  found: number;
+  /** Message of the last game that failed. */
+  lastError?: string;
+  notFound: number;
+  stoppedBy?: ArtworkErrorCode;
+}
+
+/** Describe a finished sync, or return null when there was nothing to sync. */
+export function presentSyncSummary({
+  errors,
+  found,
+  lastError,
+  notFound,
+  stoppedBy,
+}: ArtworkSyncResults):
+  | (ArtworkSyncErrorPresentation & { variant: "error" | "success" | "warning" })
+  | null {
+  if (stoppedBy) {
+    return { ...presentSyncError(stoppedBy, lastError ?? stoppedBy), variant: "error" };
+  }
+  if (errors > 0) {
+    return {
+      kind: "banner",
+      message: `Artwork sync finished with errors: ${found} found, ${errors} failed${lastError ? ` (${lastError})` : ""}, ${notFound} not in database.`,
+      variant: "warning",
+    };
+  }
+  if (found > 0) {
+    return {
+      kind: "banner",
+      message: `Downloaded artwork for ${found} game${found === 1 ? "" : "s"}.${notFound > 0 ? ` ${notFound} not found.` : ""}`,
+      variant: "success",
+    };
+  }
+  if (notFound > 0) {
+    return {
+      kind: "banner",
+      message: `No artwork found. ${notFound} game${notFound === 1 ? "" : "s"} not recognized by ScreenScraper.`,
+      variant: "warning",
+    };
+  }
+  return null;
 }

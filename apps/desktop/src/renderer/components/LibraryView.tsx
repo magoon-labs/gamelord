@@ -25,17 +25,12 @@ import {
 } from "@gamelord/ui";
 import { Plus, FolderOpen, RefreshCw, ImageDown, X } from "lucide-react";
 import type { Game as AppGame, GameSystem } from "../../types/library";
-import type { ArtworkProgress } from "../../types/artwork";
+import type { ArtworkProgress, ArtworkSyncStatus } from "../../types/artwork";
 import type { GamelordAPI } from "../types/global";
 import { EmptyLibrary } from "./EmptyLibrary";
 import { useMenuEvents } from "../hooks/useMenuEvents";
 import { useSfx } from "../hooks/useSfx";
-import {
-  isBlockingSyncError,
-  presentBlockingSyncError,
-  presentSyncError,
-  type ArtworkSyncErrorPresentation,
-} from "../lib/artworkSyncError";
+import { presentSyncError, presentSyncSummary } from "../lib/artworkSyncError";
 
 interface CoreDownloadProgress {
   coreName: string;
@@ -88,10 +83,7 @@ export const LibraryView: React.FC<{
     found: number;
     notFound: number;
     errors: number;
-    lastErrorCode?: string;
     lastError?: string;
-    /** First auth/config failure; sticks so later per-game errors can't mask it. */
-    blockingErrorCode?: ArtworkSyncBlockingErrorCode;
   }>({ found: 0, notFound: 0, errors: 0 });
   const [showCredentialsDialog, setShowCredentialsDialog] = useState(false);
   const [credentialUserId, setCredentialUserId] = useState("");
@@ -279,69 +271,23 @@ export const LibraryView: React.FC<{
         syncResults.current.notFound++;
       } else if (progress.phase === "error") {
         syncResults.current.errors++;
-        syncResults.current.lastErrorCode = progress.errorCode;
         syncResults.current.lastError = progress.error;
-        if (isBlockingSyncError(progress.errorCode)) {
-          syncResults.current.blockingErrorCode ??= progress.errorCode;
-        }
       }
     });
 
-    const showSyncFailure = (presentation: ArtworkSyncErrorPresentation) => {
-      if (presentation.kind === "dialog") {
-        setBlockingSyncError(presentation.errorCode);
-      } else {
-        setSyncNotification({ message: presentation.message, variant: "error" });
-      }
-    };
-
-    api.on("artwork:syncComplete", () => {
+    api.on("artwork:syncComplete", (raw: unknown) => {
       setSyncCounter(null);
       loadLibrary();
 
-      // Show summary notification
-      const { found, notFound, errors, lastErrorCode, lastError, blockingErrorCode } =
-        syncResults.current;
-      const total = found + notFound + errors;
-      if (total > 0) {
-        const hasError =
-          blockingErrorCode !== undefined ||
-          lastErrorCode === "timeout" ||
-          lastErrorCode === "rate-limited" ||
-          errors > 0;
+      const { stoppedBy } = raw as ArtworkSyncStatus;
+      const summary = presentSyncSummary({ ...syncResults.current, stoppedBy });
+      if (summary) {
+        const hasError = stoppedBy !== undefined || syncResults.current.errors > 0;
         playSfxRef.current(hasError ? "error" : "syncComplete");
-        if (blockingErrorCode) {
-          if (blockingErrorCode === "auth-failed") {
-            // Clear bad credentials so the dialog reopens on next attempt
-            api.artwork.clearCredentials();
-          }
-          showSyncFailure(presentBlockingSyncError(blockingErrorCode));
-        } else if (lastErrorCode === "timeout") {
-          setSyncNotification({
-            message: "Artwork sync stopped: ScreenScraper is not responding. Try again later.",
-            variant: "error",
-          });
-        } else if (lastErrorCode === "rate-limited") {
-          setSyncNotification({
-            message:
-              "Artwork sync stopped: ScreenScraper is rate limiting requests. Please wait a few minutes and try again.",
-            variant: "error",
-          });
-        } else if (errors > 0) {
-          setSyncNotification({
-            message: `Artwork sync finished with errors: ${found} found, ${errors} failed${lastError ? ` (${lastError})` : ""}, ${notFound} not in database.`,
-            variant: "warning",
-          });
-        } else if (notFound > 0 && found === 0) {
-          setSyncNotification({
-            message: `No artwork found. ${notFound} game${notFound === 1 ? "" : "s"} not recognized by ScreenScraper.`,
-            variant: "warning",
-          });
-        } else if (found > 0) {
-          setSyncNotification({
-            message: `Downloaded artwork for ${found} game${found === 1 ? "" : "s"}.${notFound > 0 ? ` ${notFound} not found.` : ""}`,
-            variant: "success",
-          });
+        if (summary.kind === "dialog") {
+          setBlockingSyncError(summary.errorCode);
+        } else {
+          setSyncNotification({ message: summary.message, variant: summary.variant });
         }
       }
       // Reset for next sync
@@ -354,7 +300,12 @@ export const LibraryView: React.FC<{
       artworkSyncStore.clear();
       syncResults.current = { found: 0, notFound: 0, errors: 0 };
 
-      showSyncFailure(presentSyncError(data.errorCode, data.error));
+      const presentation = presentSyncError(data.errorCode, data.error);
+      if (presentation.kind === "dialog") {
+        setBlockingSyncError(presentation.errorCode);
+      } else {
+        setSyncNotification({ message: presentation.message, variant: "error" });
+      }
     });
 
     return () => {

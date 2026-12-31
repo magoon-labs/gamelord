@@ -23,9 +23,12 @@ export interface ScreenScraperCredentials {
 }
 
 export type ArtworkErrorCode =
+  | "app-rejected"
   | "auth-failed"
   | "config-error"
+  | "quota-exceeded"
   | "rate-limited"
+  | "service-unavailable"
   | "timeout"
   | "network-error"
   | "hash-failed"
@@ -51,6 +54,8 @@ export interface ArtworkSyncStatus {
   inProgress: boolean;
   notFound: number;
   processed: number;
+  /** Why the sync gave up before trying every game. Absent when it ran to the end. */
+  stoppedBy?: ArtworkErrorCode;
   total: number;
 }
 
