@@ -357,6 +357,9 @@ function startEmulationLoop(): void {
   const basePeriod = 1000 / targetFps;
   let nextFrameTime = performance.now() + basePeriod;
   scheduledRefresh = undefined;
+  // Core frames due in fast-forward but not run yet. Keeps the fraction left
+  // over at speeds like 1.5x, so ticks alternate between 1 and 2 frames.
+  let owedFrames = 0;
 
   /** Drain buffered log messages. Also checks for late serial detection
    *  (some cores like SwanStation log the disc serial during the first
@@ -383,15 +386,16 @@ function startEmulationLoop(): void {
     }
 
     if (speedMultiplier > 1) {
-      // Fast-forward mode: run multiple core frames per tick on a relaxed
-      // timer (~16ms / 60fps). This keeps the event loop responsive so
-      // incoming setSpeed commands aren't starved. Without this, speeds
-      // like 8x produce ~2ms frame periods that cause the loop to spin
-      // synchronously (native.run() takes longer than the deadline),
-      // blocking the message handler indefinitely.
+      // Fast-forward mode: one batch of core frames per normal frame period.
+      // Always go through a timer, even when late, so a core that can't keep
+      // up doesn't starve incoming commands such as setSpeed.
+      const sleepMs = Math.max(0, nextFrameTime - performance.now() - SPIN_THRESHOLD_MS);
       loopTimer = setTimeout(() => {
+        if (!isPaused) {
+          spinUntil(nextFrameTime);
+        }
         batchTick();
-      }, 0);
+      }, sleepMs);
       return;
     }
 
@@ -417,19 +421,32 @@ function startEmulationLoop(): void {
   };
 
   /**
-   * Fast-forward tick: runs `speedMultiplier` core frames in a batch,
-   * then sends only the last video frame. Scheduled via setTimeout(0)
-   * to yield the event loop between batches.
+   * Fast-forward tick: runs the core frames due since the last tick, about
+   * `speedMultiplier` of them, then sends only the last video frame. Ticks
+   * fire at the core's own frame rate.
    */
   const batchTick = () => {
-    if (!isRunning || isPaused || !native) {
+    if (!isRunning) {
+      return;
+    }
+
+    // As in singleTick, small delays are made up and long ones are dropped.
+    const batchStart = performance.now();
+    nextFrameTime = Math.max(nextFrameTime + basePeriod, batchStart);
+
+    if (isPaused || !native) {
       scheduleNext();
       return;
     }
 
-    const framesToRun = Math.round(speedMultiplier);
+    // Carry over at most one tick's worth of frames, so a core that can't
+    // keep up doesn't build a backlog.
+    owedFrames = Math.min(owedFrames + speedMultiplier, 2 * speedMultiplier);
 
-    for (let i = 0; i < framesToRun; i++) {
+    // Stop after one frame period, so a slow core still yields to commands
+    // and sends video at close to its normal rate.
+    while (owedFrames >= 1 && performance.now() - batchStart < basePeriod) {
+      owedFrames--;
       try {
         native.run();
         consecutiveErrors = 0;
@@ -461,12 +478,11 @@ function startEmulationLoop(): void {
       sendVideoFrame(frame);
     }
 
-    // Optionally send audio during fast-forward (plays at sped-up rate)
-    if (fastForwardAudio) {
-      const audio = native.getAudioBuffer();
-      if (audio && audio.length > 0) {
-        sendAudioSamples(audio);
-      }
+    // Always empty the core's audio buffer. Otherwise fast-forward's leftover
+    // audio plays over the game's when the speed returns to 1x.
+    const audio = native.getAudioBuffer();
+    if (fastForwardAudio && audio && audio.length > 0) {
+      sendAudioSamples(audio);
     }
 
     drainLogs();
