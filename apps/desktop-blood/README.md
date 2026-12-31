@@ -17,7 +17,7 @@ export BLOOD_CHECKOUT=~/code/blood
 pnpm --filter @gamelord/desktop-blood player:build
 ```
 
-`player:build` also runs Blood's check and lint and the player's tests. CI doesn't have Blood, so nothing there covers this package. The scripts aren't called `build` and `test` because `turbo` would then run them in CI.
+`player:build` also runs Blood's check and lint and the player's tests. CI doesn't have Blood, so nothing there covers the app itself. The `player:` prefix keeps `turbo` from running these scripts in CI. `test` covers only the comparison below.
 
 ## Run
 
@@ -27,6 +27,16 @@ pnpm --filter @gamelord/desktop-blood player:start CORE ROM   # one game
 ```
 
 Cores the Electron app downloaded are in `~/.config/GameLord/cores`. Use absolute paths. The library can't download a core yet, so play a system once in the Electron app first.
+
+## Compare with the Electron app
+
+```bash
+pnpm --filter @gamelord/desktop package
+pnpm --filter @gamelord/desktop-blood compare            # on a hidden display, silent
+pnpm --filter @gamelord/desktop-blood compare --screen   # on your display, asks first
+```
+
+Both apps open their library and play the same test game with a throwaway home folder. The command reads the screen on every refresh and presses keys, then prints skipped frames, input delay, CPU, memory and opening times. The hidden display can't run at exactly 60 or 120 Hz, which counts against the Electron app, so quote numbers from `--screen`. `compare/compare.mjs` lists the options and what it needs.
 
 ## Known limits
 
