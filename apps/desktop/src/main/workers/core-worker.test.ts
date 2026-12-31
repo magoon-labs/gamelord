@@ -126,8 +126,10 @@ describe("core worker fast-forward", () => {
       data: { action: "attachFramePort" },
       ports: [
         {
-          on: (_name: string, handler: (event: unknown) => void) => {
-            sendVsync = (time) => handler({ data: { type: "vsync", time, late: false } });
+          on: (name: string, handler: (event: unknown) => void) => {
+            if (name === "message") {
+              sendVsync = (time) => handler({ data: { type: "vsync", time, late: false } });
+            }
           },
           start: () => undefined,
           postMessage: (message: FramePortMessage) => output.push(message),
