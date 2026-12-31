@@ -12,12 +12,13 @@ import { performance } from "node:perf_hooks";
 import type {
   NativeAddon,
   NativeLibretroCore,
-  FramePortMessage,
   WorkerCommand,
   WorkerEvent,
   AVInfo,
 } from "./core-worker-protocol";
 import { filterForwardableLogs, extractSerialFromLog } from "./core-worker-protocol";
+import { DisplayLock } from "./display-lock";
+import { GameWindowPort } from "./game-window-port";
 import { listSaveStates, writeSaveState } from "./save-state-files";
 import type { RgbaFrame } from "./save-state-thumbnail";
 
@@ -55,9 +56,19 @@ let fastForwardAudio = false;
 let consecutiveErrors = 0;
 const MAX_CONSECUTIVE_ERRORS = 5;
 
-// Direct line to the game window for video and audio. Output is dropped until
-// the window has connected, since it has nowhere to draw before that.
-let framePort: Electron.MessagePortMain | null = null;
+// Learns the game window's refresh timing so core frames can run just before
+// each refresh. Recreated for each game, since it depends on the core's rate.
+let displayLock = new DisplayLock(60);
+let lastLockState = "";
+// The refresh the next core frame is scheduled for, when locked.
+let scheduledRefresh: number | undefined;
+const epochNow = () => performance.timeOrigin + performance.now();
+
+// Direct line to the game window: video and audio out, input and refreshes in.
+const gameWindowPort = new GameWindowPort({
+  getCore: () => native,
+  onVsync: (time, late) => displayLock.onVsync(time, late),
+});
 
 // Spin threshold: busy-wait the last N ms of each frame for precise timing
 const SPIN_THRESHOLD_MS = 2;
@@ -276,6 +287,8 @@ function initialize(command: Extract<WorkerCommand, { action: "init" }>): void {
     targetFps = avInfo.timing.fps || 60;
     sampleRate = avInfo.timing.sampleRate || 44_100;
   }
+  displayLock = new DisplayLock(targetFps);
+  lastLockState = "";
 
   isRunning = true;
   isPaused = false;
@@ -292,21 +305,38 @@ function initialize(command: Extract<WorkerCommand, { action: "init" }>): void {
 // Video and audio output
 // ---------------------------------------------------------------------------
 
-function sendToGameWindow(message: FramePortMessage): void {
-  framePort?.postMessage(message);
-}
-
-function sendVideoFrame(frame: { data: Uint8Array; width: number; height: number }): void {
-  sendToGameWindow({
+function sendVideoFrame(
+  frame: { data: Uint8Array; width: number; height: number },
+  targetTime?: number,
+): void {
+  gameWindowPort.send({
     type: "videoFrame",
     data: frame.data,
     width: frame.width,
     height: frame.height,
+    targetTime,
   });
 }
 
-function sendAudioSamples(samples: Int16Array): void {
-  sendToGameWindow({ type: "audioSamples", samples, sampleRate });
+function sendAudioSamples(samples: Int16Array, rate = sampleRate): void {
+  gameWindowPort.send({ type: "audioSamples", samples, sampleRate: rate });
+}
+
+/** Logs when the display lock engages, changes or drops, for debugging. */
+function reportLockState(now: number): void {
+  const state = displayLock.state(now);
+  const key = state.locked ? `on:${state.refreshesPerFrame}` : "off";
+  if (key === lastLockState) {
+    return;
+  }
+  lastLockState = key;
+  send({
+    type: "log",
+    level: 1,
+    message: state.locked
+      ? `Display lock on: ${state.displayHz.toFixed(2)} Hz, ${state.refreshesPerFrame} refresh(es) per frame`
+      : "Display lock off: using the free-running timer",
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -323,6 +353,7 @@ function startEmulationLoop(): void {
   // buffer underruns periodically causing audible gaps.
   const basePeriod = 1000 / targetFps;
   let nextFrameTime = performance.now() + basePeriod;
+  scheduledRefresh = undefined;
 
   /** Drain buffered log messages. Also checks for late serial detection
    *  (some cores like SwanStation log the disc serial during the first
@@ -458,7 +489,9 @@ function startEmulationLoop(): void {
       nextFrameTime = now + basePeriod;
     }
 
+    const refreshAt = scheduledRefresh;
     if (!isPaused && native) {
+      const runStart = performance.now();
       try {
         native.run();
         consecutiveErrors = 0;
@@ -486,17 +519,28 @@ function startEmulationLoop(): void {
       const frame = native.getVideoFrame();
       if (frame) {
         lastFrame = frame;
-        sendVideoFrame(frame);
+        sendVideoFrame(frame, refreshAt);
       }
 
-      // Send audio samples (only at 1x speed)
+      // Send audio samples (only at 1x speed). While locked, frames play at
+      // the display's rate, so the samples play at a matching rate.
       const audio = native.getAudioBuffer();
       if (audio && audio.length > 0) {
-        sendAudioSamples(audio);
+        sendAudioSamples(audio, displayLock.audioSampleRate(sampleRate, epochNow()));
       }
 
+      displayLock.recordRunCost(performance.now() - runStart);
       drainLogs();
     }
+
+    // Run the next frame just before a display refresh when the lock applies.
+    const epoch = epochNow();
+    const next = speedMultiplier === 1 ? displayLock.nextRun(epoch) : null;
+    scheduledRefresh = next?.refreshAt;
+    if (next) {
+      nextFrameTime = next.runAt - performance.timeOrigin;
+    }
+    reportLockState(epoch);
 
     scheduleNext();
   };
@@ -550,14 +594,6 @@ function handleMessage(command: WorkerCommand): void {
 
     case "reset":
       native?.reset();
-      break;
-
-    case "input":
-      native?.setInputState(command.port, command.id, command.pressed ? 1 : 0);
-      break;
-
-    case "inputAnalog":
-      native?.setInputAnalog(command.port, command.index, command.id, command.value);
       break;
 
     case "setSpeed": {
@@ -805,7 +841,7 @@ function handleMessage(command: WorkerCommand): void {
 process.parentPort.on("message", (event: Electron.MessageEvent) => {
   const command = event.data as WorkerCommand;
   if (command.action === "attachFramePort") {
-    framePort = event.ports[0];
+    gameWindowPort.attach(event.ports[0]);
     return;
   }
   handleMessage(command);

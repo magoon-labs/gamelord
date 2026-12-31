@@ -193,10 +193,7 @@ export interface GamelordAPI {
   // Whether the main process initialized Sentry (renderer SDK is gated on it)
   sentryEnabled: boolean;
 
-  // Game input (native mode)
   notifyGameWindowReady: () => void;
-  gameInput: (port: number, id: number, pressed: boolean) => void;
-  gameInputAnalog: (port: number, index: number, id: number, value: number) => void;
 
   // Signal to the main process that the renderer has loaded and is ready to show.
   contentReady: () => void;
@@ -210,6 +207,8 @@ export interface VideoFrame {
   width: number;
   height: number;
   timestamp?: number;
+  /** The display refresh the frame was run for (epoch ms), when locked to the display. */
+  targetTime?: number;
 }
 
 export interface AudioSamples {

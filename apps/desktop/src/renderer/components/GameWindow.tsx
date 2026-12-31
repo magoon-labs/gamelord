@@ -41,15 +41,22 @@ import {
 import type { Game } from "../../types/library";
 import type { GamelordAPI, VideoFrame } from "../types/global";
 import type { AVInfo } from "../../main/workers/core-worker-protocol";
-import type { FramePortMessage } from "../../main/workers/core-worker-protocol";
+import type {
+  FramePortMessage,
+  GameWindowPortMessage,
+} from "../../main/workers/core-worker-protocol";
+import { audioPlaybackRate } from "../lib/audio/playbackRate";
+import { FrameQueueDrain } from "../lib/frame-queue-drain";
+import { GameInput } from "../lib/input/game-input";
 import { GAME_FRAME_PORT_MESSAGE } from "../../types/gameFramePort";
 import { DevBranchBadge } from "./DevBranchBadge";
 import { EmulationErrorDialog } from "./EmulationErrorDialog";
 import { PowerAnimation } from "./animations";
 import { getDisplayType } from "../../types/displayType";
 import { useGamepad } from "../hooks/useGamepad";
+import { useKeyboardInput } from "../hooks/useKeyboardInput";
 import { useSfx } from "../hooks/useSfx";
-import { KEYBOARD_KEYS, retroButtonForKeyEvent } from "../lib/keyboard/keymap";
+import { KEYBOARD_KEYS } from "../lib/keyboard/keymap";
 
 /** Libretro button index → human-readable label for the controls overlay. */
 const RETRO_BUTTON_LABELS: Record<number, string> = {
@@ -306,6 +313,8 @@ export const GameWindow: React.FC = () => {
   const audioNextTimeRef = useRef(0);
   const gainNodeRef = useRef<GainNode | null>(null);
   const pendingFrameRef = useRef<VideoFrame | null>(null);
+  // A frame meant for a display refresh was replaced before it was drawn.
+  const missedRefreshRef = useRef(false);
   /** Gate: don't render frames until the boot animation overlay is in place. */
   const bootReadyRef = useRef(false);
   const rafIdRef = useRef<number>(0);
@@ -315,11 +324,15 @@ export const GameWindow: React.FC = () => {
 
   const [gameAspectRatio, setGameAspectRatio] = useState<number | null>(null);
 
-  // Gamepad polling — uses same api.gameInput() pipeline as keyboard
+  // Sends keyboard and gamepad input directly to the worker.
+  const [gameInput] = useState(() => new GameInput());
+
+  // Polls while paused too, so a button let go during a pause isn't still held
+  // when the game resumes.
   const { connectedCount: connectedGamepads } = useGamepad({
-    gameInput: api.gameInput,
-    gameInputAnalog: api.gameInputAnalog,
-    enabled: mode === "native" && !isPaused,
+    gameInput: gameInput.sendButton,
+    gameInputAnalog: gameInput.sendAnalog,
+    enabled: mode === "native",
   });
 
   // Ref to the latest updateCanvasSize — allows the IPC effect to call
@@ -427,8 +440,12 @@ export const GameWindow: React.FC = () => {
     } else if (audioNextTimeRef.current > now + MAX_LOOKAHEAD_S) {
       audioNextTimeRef.current = now + PRE_BUFFER_S;
     }
+    // Nudge the rate so the queue stays near the pre-buffer, instead of
+    // slowly draining into gaps as the clocks drift apart.
+    const rate = audioPlaybackRate(audioNextTimeRef.current - now, PRE_BUFFER_S);
+    source.playbackRate.value = rate;
     source.start(audioNextTimeRef.current);
-    audioNextTimeRef.current += buffer.duration;
+    audioNextTimeRef.current += buffer.duration / rate;
   }, []);
 
   useEffect(() => {
@@ -555,6 +572,9 @@ export const GameWindow: React.FC = () => {
       // but don't initialize the renderer or draw until the boot animation
       // overlay is in place. This prevents the game content from flashing
       // before the CRT/LCD power-on animation starts.
+      if (pendingFrameRef.current?.targetTime !== undefined && rendererRef.current) {
+        missedRefreshRef.current = true;
+      }
       pendingFrameRef.current = frameData;
 
       const canvas = canvasRef.current;
@@ -582,7 +602,23 @@ export const GameWindow: React.FC = () => {
           // Start the rAF render loop — draws the latest buffered frame
           // each display vsync instead of rendering directly from IPC events.
           // Also measures FPS via exponential moving average of frame deltas.
+          const frameQueueDrain = new FrameQueueDrain();
           const renderLoop = (timestamp: number) => {
+            frameQueueDrain.onRefresh(timestamp);
+            // Report this refresh to the worker, which runs core frames just
+            // before refreshes. A frame drawn half a refresh or more after the
+            // one it was run for arrived late.
+            const refreshMs =
+              lastFrameTimeRef.current > 0 ? timestamp - lastFrameTimeRef.current : 1000 / 60;
+            const vsyncTime = performance.timeOrigin + timestamp;
+            const targetTime = pendingFrameRef.current?.targetTime;
+            const late =
+              missedRefreshRef.current ||
+              (targetTime !== undefined && vsyncTime - targetTime > refreshMs / 2);
+            missedRefreshRef.current = false;
+            const vsync: GameWindowPortMessage = { type: "vsync", time: vsyncTime, late };
+            framePort?.postMessage(vsync);
+
             if (lastFrameTimeRef.current > 0) {
               const delta = timestamp - lastFrameTimeRef.current;
               if (delta > 0) {
@@ -601,7 +637,10 @@ export const GameWindow: React.FC = () => {
             const frame = pendingFrameRef.current;
             if (frame && rendererRef.current) {
               pendingFrameRef.current = null;
-              rendererRef.current.renderFrame(frame);
+              const locked = frame.targetTime !== undefined;
+              if (!locked || !frameQueueDrain.shouldHoldBack()) {
+                rendererRef.current.renderFrame(frame);
+              }
             }
             rafIdRef.current = requestAnimationFrame(renderLoop);
           };
@@ -613,7 +652,8 @@ export const GameWindow: React.FC = () => {
       }
     };
 
-    // Video and audio arrive on a port connected directly to the worker.
+    // Video and audio arrive, and input leaves, on a port connected directly
+    // to the worker.
     let framePort: MessagePort | null = null;
     const handleFramePortMessage = ({ data }: MessageEvent<FramePortMessage>) => {
       if (data.type === "videoFrame") {
@@ -629,6 +669,7 @@ export const GameWindow: React.FC = () => {
       framePort?.close();
       [framePort] = event.ports;
       framePort.onmessage = handleFramePortMessage;
+      gameInput.connect(framePort);
     };
     window.addEventListener("message", handleWindowMessage);
 
@@ -665,8 +706,8 @@ export const GameWindow: React.FC = () => {
     };
     // IPC listeners must only be registered once. updateCanvasSize is accessed
     // via ref to avoid re-registering listeners when gameAspectRatio changes.
-    // Dependencies intentionally limited to [api] (stable singleton).
-  }, [api]);
+    // Dependencies intentionally limited to [api, gameInput] (both stable).
+  }, [api, gameInput]);
 
   // Handle canvas resize for WebGL viewport.
   // ResizeObserver on the container is more reliable than window "resize"
@@ -737,47 +778,7 @@ export const GameWindow: React.FC = () => {
   }, [showControls, isPoweringOff, mode, api]);
 
   // Keyboard input for native mode
-  useEffect(() => {
-    if (mode !== "native") {
-      return;
-    }
-
-    /** True when the event target is a text input (annotation fields, etc.). */
-    const isTypingInInput = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      return tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement)?.isContentEditable;
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (isTypingInInput(e)) {
-        return;
-      }
-      const buttonId = retroButtonForKeyEvent(e);
-      if (buttonId !== undefined) {
-        e.preventDefault();
-        api.gameInput(0, buttonId, true);
-      }
-    };
-
-    const handleKeyUp = (e: KeyboardEvent) => {
-      if (isTypingInInput(e)) {
-        return;
-      }
-      const buttonId = retroButtonForKeyEvent(e);
-      if (buttonId !== undefined) {
-        e.preventDefault();
-        api.gameInput(0, buttonId, false);
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("keyup", handleKeyUp);
-
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("keyup", handleKeyUp);
-    };
-  }, [mode, api]);
+  useKeyboardInput({ gameInput: gameInput.sendButton, enabled: mode === "native" });
 
   const handlePauseResume = async () => {
     try {

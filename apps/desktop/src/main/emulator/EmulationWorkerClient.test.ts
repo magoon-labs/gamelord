@@ -159,16 +159,6 @@ describe("EmulationWorkerClient", () => {
       await initPromise;
     });
 
-    it("setInput sends input command", () => {
-      client.setInput(0, 3, true);
-      expect(mockPostMessage).toHaveBeenCalledWith({
-        action: "input",
-        port: 0,
-        id: 3,
-        pressed: true,
-      });
-    });
-
     it("pause sends pause command", () => {
       client.pause();
       expect(mockPostMessage).toHaveBeenCalledWith({ action: "pause" });
