@@ -141,18 +141,6 @@ export class EmulationWorkerClient extends EventEmitter {
     return { avInfo, saveStatesSupported };
   }
 
-  /**
-   * Forward input to the emulation core. Fire-and-forget — no response
-   * expected (input is too high-frequency for request/response).
-   */
-  setInput(port: number, id: number, pressed: boolean): void {
-    this.postCommand({ action: "input", id, port, pressed });
-  }
-
-  setInputAnalog(port: number, index: number, id: number, value: number): void {
-    this.postCommand({ action: "inputAnalog", port, index, id, value });
-  }
-
   pause(): void {
     this.postCommand({ action: "pause" });
     this.emit("paused");
@@ -282,8 +270,8 @@ export class EmulationWorkerClient extends EventEmitter {
   }
 
   /**
-   * Gives the worker a port connected to the game window, so video and audio
-   * reach the renderer without passing through the main process. Replaces any
+   * Gives the worker a port connected to the game window, so video,
+   * audio and input don't pass through the main process. Replaces any
    * previous port, which lets a reloaded window reconnect.
    */
   attachFramePort(port: MessagePortMain): void {

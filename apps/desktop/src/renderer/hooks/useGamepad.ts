@@ -7,11 +7,11 @@ import {
 import { loadMapping, mappingToArray } from "@gamelord/ui";
 
 interface UseGamepadOptions {
-  /** Function to send digital button state to the main process via IPC. */
+  /** Function to send digital button state to the emulation worker. */
   gameInput: (port: number, id: number, pressed: boolean) => void;
-  /** Function to send analog axis values (sticks/triggers) to the main process via IPC. */
+  /** Function to send analog axis values (sticks/triggers) to the emulation worker. */
   gameInputAnalog?: (port: number, index: number, id: number, value: number) => void;
-  /** Whether gamepad polling is active. Set false when paused or not in native mode. */
+  /** Whether gamepad polling is active. Set false when not in native mode. */
   enabled: boolean;
 }
 
@@ -43,7 +43,7 @@ function getEffectiveMapping(gamepadId: string): Array<number | null> {
 
 /**
  * Polls connected gamepads via the browser Gamepad API and forwards button
- * state changes through the existing `gameInput()` IPC pipeline.
+ * state changes through `gameInput()`.
  *
  * Only processes gamepads with `mapping === "standard"` (W3C standard layout).
  * Gamepad index maps directly to libretro port (0 or 1, max 2 players).
@@ -102,6 +102,15 @@ export function useGamepad({ gameInput, gameInputAnalog, enabled }: UseGamepadOp
       if (previousState.analogDpad[directionIndex]) {
         gameInputRef.current(port, DPAD_RETRO_IDS[directionIndex], false);
       }
+    }
+
+    for (const [index, id] of [
+      [0, 0],
+      [0, 1],
+      [1, 0],
+      [1, 1],
+    ]) {
+      gameInputAnalogRef.current?.(port, index, id, 0);
     }
 
     previousStatesRef.current.delete(port);
@@ -232,6 +241,17 @@ export function useGamepad({ gameInput, gameInputAnalog, enabled }: UseGamepadOp
     window.addEventListener("gamepadconnected", handleConnect);
     window.addEventListener("gamepaddisconnected", handleDisconnect);
 
+    // A hidden window stops polling, so it would miss buttons being let go.
+    // Any still held are pressed again by the first poll once it's visible.
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        for (const port of previousStatesRef.current.keys()) {
+          releaseAllButtons(port);
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
     // Start the polling loop
     animationFrameRef.current = requestAnimationFrame(pollGamepads);
 
@@ -250,6 +270,7 @@ export function useGamepad({ gameInput, gameInputAnalog, enabled }: UseGamepadOp
     return () => {
       window.removeEventListener("gamepadconnected", handleConnect);
       window.removeEventListener("gamepaddisconnected", handleDisconnect);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
       if (animationFrameRef.current !== null) {
         cancelAnimationFrame(animationFrameRef.current);
       }
