@@ -2,12 +2,14 @@ import { ipcMain, type BrowserWindow, type IpcMainEvent } from "electron";
 
 /** Sent by the game window once its one-shot IPC listeners are registered. */
 export const GAME_RENDERER_READY_CHANNEL = "game:renderer-ready";
+/** Sent by the game window once the cover that hides the game has painted. */
+export const GAME_COVER_PAINTED_CHANNEL = "game:cover-painted";
 
 interface GameWindowStartupOptions {
   hasHeroTransition: boolean;
   /** Send the startup state. Runs on every renderer load, so reloads recover. */
   sendInitialState: () => void;
-  /** Start the boot animation. Needs the renderer ready and any card animation finished. */
+  /** Show the window and power on. Needs the cover painted and any art flight landed. */
   startBoot: () => void;
 }
 
@@ -23,20 +25,22 @@ export function createGameWindowStartup({
   sendInitialState,
   startBoot,
 }: GameWindowStartupOptions) {
-  let rendererReady = false;
+  let coverPainted = false;
   let heroFinished = !hasHeroTransition;
 
   const startBootIfReady = () => {
-    if (rendererReady && heroFinished) {
-      rendererReady = false;
+    if (coverPainted && heroFinished) {
+      coverPainted = false;
       startBoot();
     }
   };
 
   return {
     handleRendererReady() {
-      rendererReady = true;
       sendInitialState();
+    },
+    handleCoverPainted() {
+      coverPainted = true;
       startBootIfReady();
     },
     handleHeroFinished() {
@@ -46,16 +50,20 @@ export function createGameWindowStartup({
   };
 }
 
-/** Calls `callback` each time this window's renderer reports it's ready. */
-export function onGameRendererReady(gameWindow: BrowserWindow, callback: () => void): void {
+/** Calls `callback` each time this window's renderer sends `channel`. */
+export function onGameRendererMessage(
+  gameWindow: BrowserWindow,
+  channel: string,
+  callback: () => void,
+): void {
   const { webContents } = gameWindow;
   const listener = (event: IpcMainEvent) => {
     if (event.sender === webContents) {
       callback();
     }
   };
-  ipcMain.on(GAME_RENDERER_READY_CHANNEL, listener);
+  ipcMain.on(channel, listener);
   gameWindow.once("closed", () => {
-    ipcMain.removeListener(GAME_RENDERER_READY_CHANNEL, listener);
+    ipcMain.removeListener(channel, listener);
   });
 }

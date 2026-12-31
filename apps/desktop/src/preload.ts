@@ -91,6 +91,7 @@ contextBridge.exposeInMainWorld("gamelord", {
 
   // Game input forwarding (native mode)
   notifyGameWindowReady: () => ipcRenderer.send("game:renderer-ready"),
+  notifyLaunchCoverPainted: () => ipcRenderer.send("game:cover-painted"),
   gameInput: (port: number, id: number, pressed: boolean) =>
     ipcRenderer.send("game:input", port, id, pressed),
   gameInputAnalog: (port: number, index: number, id: number, value: number) =>
@@ -130,6 +131,8 @@ contextBridge.exposeInMainWorld("gamelord", {
       "game:prepare-close",
       "game:emulation-error",
       "game:ready-for-boot",
+      "launch-flight:start",
+      "launch-flight:airborne",
       "theme:systemChanged",
       "menu:openSettings",
       "menu:scanLibrary",
@@ -152,6 +155,13 @@ contextBridge.exposeInMainWorld("gamelord", {
 
   removeAllListeners: (channel: string) => {
     ipcRenderer.removeAllListeners(channel);
+  },
+
+  // Cover art flight from the library to the game window (launch-flight.html)
+  launchFlight: {
+    ready: () => ipcRenderer.send("launch-flight:ready"),
+    started: () => ipcRenderer.send("launch-flight:started"),
+    landed: () => ipcRenderer.send("launch-flight:landed"),
   },
 
   // Game window controls

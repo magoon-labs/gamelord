@@ -50,9 +50,17 @@ export const LibraryView: React.FC<{
   getMenuItems?: (game: Game) => Array<GameCardMenuItem>;
   /** ID of a game currently being launched. Shows shimmer on that card and disables others. */
   launchingGameId?: string | null;
+  /** ID of the game whose cover art is flying to its window. */
+  airborneGameId?: string | null;
   /** Extra actions to show in the command palette (e.g. theme toggles from parent). */
   commandPaletteActions?: Array<CommandAction>;
-}> = ({ onPlayGame, getMenuItems, launchingGameId, commandPaletteActions = [] }) => {
+}> = ({
+  onPlayGame,
+  getMenuItems,
+  launchingGameId,
+  airborneGameId,
+  commandPaletteActions = [],
+}) => {
   const api = (window as unknown as { gamelord: GamelordAPI }).gamelord;
   const { play: playSfx } = useSfx();
   const playSfxRef = useRef(playSfx);
@@ -949,6 +957,7 @@ export const LibraryView: React.FC<{
             getMenuItems={getMenuItems}
             onToggleFavorite={handleToggleFavorite}
             artworkSyncStore={artworkSyncStore}
+            airborneGameId={airborneGameId}
             launchingGameId={launchingGameId}
             scrollContainerRef={scrollContainerRef}
             scrollKey={selectedSystem ?? "all"}

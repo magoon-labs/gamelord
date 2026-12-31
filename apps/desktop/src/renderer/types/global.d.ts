@@ -195,6 +195,12 @@ export interface GamelordAPI {
 
   // Game input (native mode)
   notifyGameWindowReady: () => void;
+  notifyLaunchCoverPainted: () => void;
+  launchFlight: {
+    ready: () => void;
+    started: () => void;
+    landed: () => void;
+  };
   gameInput: (port: number, id: number, pressed: boolean) => void;
   gameInputAnalog: (port: number, index: number, id: number, value: number) => void;
 

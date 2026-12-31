@@ -158,6 +158,7 @@ export class IPCHandlers {
                 width: cardBounds.width,
                 height: cardBounds.height,
               };
+              this.gameWindowManager.prepareLaunchFlight();
             }
           }
 
@@ -288,6 +289,11 @@ export class IPCHandlers {
                   }
                 : undefined,
               saveStatesSupported,
+              (airborne) => {
+                if (!event.sender.isDestroyed()) {
+                  event.sender.send("launch-flight:airborne", airborne ? game.id : null);
+                }
+              },
             );
           } else {
             // Legacy overlay mode: external RetroArch process
@@ -309,6 +315,8 @@ export class IPCHandlers {
         } catch (error) {
           ipcLog.error("Failed to launch emulator:", error);
           return { success: false, error: errorMessage(error) };
+        } finally {
+          this.gameWindowManager.cancelLaunchFlight();
         }
       },
     );

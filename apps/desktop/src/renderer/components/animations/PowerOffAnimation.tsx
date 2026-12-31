@@ -1,12 +1,10 @@
 import React from "react";
 import type { DisplayType } from "../../../types/displayType";
-import { CRTAnimation } from "./CRTAnimation";
+import { CRTPowerOff } from "./CRTPowerOff";
 import { LCDHandheldAnimation } from "./LCDHandheldAnimation";
 import { LCDPortableAnimation } from "./LCDPortableAnimation";
 
-interface PowerAnimationProps {
-  /** Whether this is a power-on or power-off animation. */
-  direction: "on" | "off";
+interface PowerOffAnimationProps {
   /** The display technology of the original hardware. */
   displayType: DisplayType;
   /** Total duration override in ms. Each animation type has its own default. */
@@ -16,25 +14,20 @@ interface PowerAnimationProps {
 }
 
 /**
- * Factory component that selects the appropriate power animation based on
+ * Factory component that selects the appropriate power-off animation based on
  * the original system's display technology.
  */
-export const PowerAnimation: React.FC<PowerAnimationProps> = ({
-  direction,
+export const PowerOffAnimation: React.FC<PowerOffAnimationProps> = ({
   displayType,
   duration,
   onComplete,
 }) => {
   switch (displayType) {
     case "crt":
-      return <CRTAnimation direction={direction} duration={duration} onComplete={onComplete} />;
+      return <CRTPowerOff duration={duration} onComplete={onComplete} />;
     case "lcd-handheld":
-      return (
-        <LCDHandheldAnimation direction={direction} duration={duration} onComplete={onComplete} />
-      );
+      return <LCDHandheldAnimation direction="off" duration={duration} onComplete={onComplete} />;
     case "lcd-portable":
-      return (
-        <LCDPortableAnimation direction={direction} duration={duration} onComplete={onComplete} />
-      );
+      return <LCDPortableAnimation direction="off" duration={duration} onComplete={onComplete} />;
   }
 };

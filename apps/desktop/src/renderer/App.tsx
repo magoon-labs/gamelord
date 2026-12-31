@@ -83,6 +83,8 @@ function App() {
   const pendingCardBoundsRef = useRef<CardBounds | null>(null);
   /** Tracks which game is currently being launched (shimmer + disable other cards). */
   const [launchingGameId, setLaunchingGameId] = useState<string | null>(null);
+  /** Game whose cover art is flying to its window, so its card is empty. */
+  const [airborneGameId, setAirborneGameId] = useState<string | null>(null);
   /** Error dialog state for launch/IPC failures. */
   const [launchError, setLaunchError] = useState<string | null>(null);
   /** Settings dialog state. */
@@ -170,6 +172,11 @@ function App() {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
+
+  useEffect(() => {
+    api.on("launch-flight:airborne", (raw: unknown) => setAirborneGameId(raw as string | null));
+    return () => api.removeAllListeners("launch-flight:airborne");
+  }, [api]);
 
   // Listen for resume game dialog requests from main process
   useEffect(() => {
@@ -563,6 +570,7 @@ function App() {
           <LibraryView
             onPlayGame={handlePlayGame}
             getMenuItems={getMenuItems}
+            airborneGameId={airborneGameId}
             launchingGameId={launchingGameId}
             commandPaletteActions={themeActions}
           />

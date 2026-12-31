@@ -130,6 +130,8 @@ interface MockLibraryService {
 
 interface MockGameWindowManager {
   createNativeGameWindow: ReturnType<typeof vi.fn>;
+  prepareLaunchFlight: ReturnType<typeof vi.fn>;
+  cancelLaunchFlight: ReturnType<typeof vi.fn>;
   createGameWindow: ReturnType<typeof vi.fn>;
   startTrackingRetroArchWindow: ReturnType<typeof vi.fn>;
   on: ReturnType<typeof vi.fn>;
@@ -256,6 +258,8 @@ beforeEach(() => {
       // Both return the created BrowserWindow, whose id keys play sessions.
       createNativeGameWindow: vi.fn(() => ({ id: 0 })),
       createGameWindow: vi.fn(() => ({ id: 0 })),
+      prepareLaunchFlight: vi.fn(),
+      cancelLaunchFlight: vi.fn(),
       startTrackingRetroArchWindow: vi.fn(),
     }) as unknown as MockGameWindowManager;
     gameWindowManagerInstance.on = vi.fn(() => gameWindowManagerInstance);
@@ -451,8 +455,20 @@ describe("IPCHandlers", () => {
         undefined,
         undefined,
         true,
+        expect.any(Function),
       );
       expect(result).toEqual({ success: true });
+    });
+
+    it("drops the cover art flight when the launch fails", async () => {
+      libraryServiceInstance.getGames.mockReturnValue([fakeGame]);
+      emulatorManagerInstance.launchGame.mockRejectedValue(new Error("no core"));
+
+      const handler = getHandler("emulator:launch");
+      const result = await handler(fakeEvent, fakeGame.romPath, "nes");
+
+      expect(result).toEqual({ success: false, error: "no core" });
+      expect(gameWindowManagerInstance.cancelLaunchFlight).toHaveBeenCalled();
     });
 
     it("launches in legacy overlay mode successfully", async () => {

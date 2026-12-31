@@ -155,12 +155,12 @@ export function saveWindowStateNow(window: BrowserWindow, config: WindowStateCon
  * Attach window state tracking to a BrowserWindow.
  *
  * Listens for resize/move/maximize/close events and persists the window
- * bounds so they can be restored on the next launch.
+ * bounds so they can be restored on the next launch. Returns the restored state.
  */
 export function manageWindowState(
   window: BrowserWindow,
   config: WindowStateConfig = MAIN_WINDOW_CONFIG,
-): void {
+): WindowState {
   const state = loadWindowState(config);
 
   // Restore saved bounds
@@ -250,6 +250,8 @@ export function manageWindowState(
       saveWindowStateNow(window, config);
     });
   }
+
+  return state;
 }
 
 /**
