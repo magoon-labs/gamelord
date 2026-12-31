@@ -102,7 +102,7 @@ export const LaunchFlight: React.FC<LaunchFlightProps> = ({
       glassAnimation = glassRef.current?.animate(
         [
           { opacity: 0 },
-          { easing: "ease-in", offset: Math.max(0, 1 - GLASS_FADE_MS / duration), opacity: 0 },
+          { easing: "ease-in-out", offset: Math.max(0, 1 - GLASS_FADE_MS / duration), opacity: 0 },
           { opacity: 1 },
         ],
         { duration, fill: "forwards" },
