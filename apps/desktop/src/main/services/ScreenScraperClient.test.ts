@@ -1,5 +1,8 @@
 // @vitest-environment node
-import { describe, it, expect } from "vitest";
+import { EventEmitter } from "node:events";
+import https from "node:https";
+import { PassThrough } from "node:stream";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { ScreenScraperClient, ScreenScraperError } from "./ScreenScraperClient";
 
 const dummyCredentials = {
@@ -133,7 +136,65 @@ function assertDefined<T>(
   return value;
 }
 
+/** Make every HTTPS request answer with the given status and body. */
+function respondWith(statusCode: number, body = "{}") {
+  vi.spyOn(https, "get").mockImplementation(((...args: Array<unknown>) => {
+    const onResponse = args.at(-1) as (response: PassThrough) => void;
+    const response = Object.assign(new PassThrough(), { headers: {}, statusCode });
+    queueMicrotask(() => {
+      onResponse(response);
+      response.end(body);
+    });
+    return Object.assign(new EventEmitter(), { destroy: vi.fn(), setTimeout: vi.fn() });
+  }) as unknown as typeof https.get);
+}
+
 describe("ScreenScraperClient", () => {
+  describe("HTTP status handling", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    const client = new ScreenScraperClient(dummyCredentials);
+    const requests = [
+      ["the login check", () => client.validateCredentials()],
+      ["a hash lookup", () => client.fetchByHash("abc", "nes")],
+      ["a name search", () => client.fetchByName("Mario", "nes")],
+    ] as const;
+
+    describe.each(requests)("%s", (_name, request) => {
+      it.each([
+        [401, "service-unavailable"],
+        [423, "service-unavailable"],
+        [500, "service-unavailable"],
+        [503, "service-unavailable"],
+        [426, "app-rejected"],
+        [429, "rate-limited"],
+        [430, "quota-exceeded"],
+      ])("reports HTTP %i as %s", async (statusCode, errorCode) => {
+        respondWith(statusCode);
+        await expect(request()).rejects.toMatchObject({ errorCode, statusCode });
+      });
+    });
+
+    it("blames the account for a 403 only on the login check", async () => {
+      respondWith(403);
+      await expect(client.validateCredentials()).rejects.toMatchObject({
+        errorCode: "auth-failed",
+      });
+      await expect(client.fetchByHash("abc", "nes")).rejects.toMatchObject({
+        errorCode: "app-rejected",
+      });
+      await expect(client.fetchByName("Mario", "nes")).rejects.toMatchObject({
+        errorCode: "app-rejected",
+      });
+    });
+
+    it.each([400, 404, 431])("treats HTTP %i on a lookup as no match", async (statusCode) => {
+      respondWith(statusCode);
+      await expect(client.fetchByHash("abc", "nes")).resolves.toBeNull();
+      await expect(client.fetchByName("Mario", "nes")).resolves.toBeNull();
+    });
+  });
+
   describe("parseGameResponse", () => {
     it("parses a full game response with all fields", () => {
       const client = new ScreenScraperClient(dummyCredentials);

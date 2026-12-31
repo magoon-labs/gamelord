@@ -27,11 +27,67 @@ const API_TIMEOUT_MS = 15_000;
 
 export type ScreenScraperErrorCode =
   | "timeout"
+  | "app-rejected"
   | "auth-failed"
   | "config-error"
+  | "quota-exceeded"
   | "rate-limited"
+  | "service-unavailable"
   | "network-error"
   | "parse-error";
+
+/**
+ * Lookup statuses that mean ScreenScraper has no match for this game, not that
+ * the request failed: 400 (unusable ROM name or hash), 404 (no match), and
+ * 431 (no match, and the account's daily limit of unmatched ROMs is used up).
+ */
+const NO_MATCH_STATUS_CODES = new Set([400, 404, 431]);
+
+/**
+ * Map a failed response to an error. Only the login check verifies the account,
+ * so a 403 from any other endpoint is about GameLord's developer credentials.
+ * Status meanings: https://www.screenscraper.fr/webapi2.php
+ */
+function errorForStatus(statusCode: number, isLoginCheck: boolean): ScreenScraperError {
+  if (statusCode === 403 && isLoginCheck) {
+    return new ScreenScraperError("Invalid username or password.", statusCode, "auth-failed");
+  }
+  // 426: this version of the app has been blocked
+  if (statusCode === 403 || statusCode === 426) {
+    return new ScreenScraperError(
+      "ScreenScraper isn't accepting requests from this version of GameLord. This isn't a problem with your account.",
+      statusCode,
+      "app-rejected",
+    );
+  }
+  if (statusCode === 429) {
+    return new ScreenScraperError(
+      "Rate limited by ScreenScraper. Try again later.",
+      statusCode,
+      "rate-limited",
+    );
+  }
+  if (statusCode === 430) {
+    return new ScreenScraperError(
+      "You've reached today's ScreenScraper limit. Try again tomorrow.",
+      statusCode,
+      "quota-exceeded",
+    );
+  }
+  // 401: closed to some members while the server is overloaded. 423: closed to everyone.
+  if (statusCode === 401 || statusCode === 423 || statusCode >= 500) {
+    return new ScreenScraperError(
+      "ScreenScraper is busy or closed right now. Try again in a few minutes.",
+      statusCode,
+      "service-unavailable",
+    );
+  }
+  return new ScreenScraperError(
+    `ScreenScraper returned HTTP ${statusCode}`,
+    statusCode,
+    "network-error",
+  );
+}
 
 /**
  * Low-level HTTP client for the ScreenScraper API v2.
@@ -61,7 +117,7 @@ export class ScreenScraperClient {
     });
 
     const url = `${this.baseUrl}/ssuserInfos.php?${params.toString()}`;
-    await this.httpGet(url);
+    await this.httpGet(url, { isLoginCheck: true });
   }
 
   /** Throw early if developer API credentials are missing, before making a doomed request. */
@@ -102,7 +158,7 @@ export class ScreenScraperClient {
       const json = await this.httpGet(url);
       return this.parseGameResponse(json);
     } catch (error) {
-      if (error instanceof ScreenScraperError && error.statusCode === 404) {
+      if (error instanceof ScreenScraperError && NO_MATCH_STATUS_CODES.has(error.statusCode)) {
         return null;
       }
       throw error;
@@ -136,7 +192,7 @@ export class ScreenScraperClient {
       const json = await this.httpGet(url);
       return this.parseSearchResponse(json);
     } catch (error) {
-      if (error instanceof ScreenScraperError && error.statusCode === 404) {
+      if (error instanceof ScreenScraperError && NO_MATCH_STATUS_CODES.has(error.statusCode)) {
         return null;
       }
       throw error;
@@ -340,7 +396,7 @@ export class ScreenScraperClient {
    * Make an HTTPS GET request and parse the JSON response.
    * Includes a 15-second timeout and maps HTTP status codes to structured error codes.
    */
-  private httpGet(url: string): Promise<unknown> {
+  private httpGet(url: string, { isLoginCheck = false } = {}): Promise<unknown> {
     this.assertDevCredentials();
 
     return new Promise((resolve, reject) => {
@@ -362,39 +418,9 @@ export class ScreenScraperClient {
             return;
           }
 
-          if (response.statusCode === 429) {
-            response.destroy();
-            reject(
-              new ScreenScraperError(
-                "Rate limited by ScreenScraper. Try again later.",
-                429,
-                "rate-limited",
-              ),
-            );
-            return;
-          }
-
-          if (response.statusCode === 401 || response.statusCode === 403) {
-            response.destroy();
-            reject(
-              new ScreenScraperError(
-                "Invalid username or password.",
-                response.statusCode,
-                "auth-failed",
-              ),
-            );
-            return;
-          }
-
           if (response.statusCode !== 200) {
             response.destroy();
-            reject(
-              new ScreenScraperError(
-                `ScreenScraper returned HTTP ${response.statusCode}`,
-                response.statusCode ?? 0,
-                "network-error",
-              ),
-            );
+            reject(errorForStatus(response.statusCode ?? 0, isLoginCheck));
             return;
           }
 
