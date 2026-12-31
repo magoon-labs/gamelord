@@ -489,7 +489,6 @@ export const GameWindow: React.FC = () => {
     // (or immediately if there is no hero transition).
     api.on("game:ready-for-boot", () => {
       setLaunchPhase("powering-on");
-      playSfxRef.current("powerOn");
     });
 
     api.on("game:mode", (raw: unknown) => {
@@ -1093,6 +1092,7 @@ export const GameWindow: React.FC = () => {
           reducedMotion={api.prefersReducedMotion}
           started={launchPhase === "powering-on"}
           onCoverPainted={api.notifyLaunchCoverPainted}
+          onIgnite={() => playSfxRef.current("powerOn")}
           onComplete={handlePowerOnComplete}
         />
       )}

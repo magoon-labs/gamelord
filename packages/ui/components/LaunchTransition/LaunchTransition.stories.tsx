@@ -37,7 +37,13 @@ const PowerOn: React.FC<LaunchPowerOnProps> = (args) => {
 };
 
 const meta: Meta<typeof LaunchPowerOn> = {
-  args: { coverArt: COVER_ART, onComplete: fn(), started: true, title: "Sample Game" },
+  args: {
+    coverArt: COVER_ART,
+    onComplete: fn(),
+    onIgnite: fn(),
+    started: true,
+    title: "Sample Game",
+  },
   component: LaunchPowerOn,
   render: (args) => <PowerOn {...args} />,
   title: "Components/LaunchTransition",
@@ -48,6 +54,7 @@ type Story = StoryObj<typeof LaunchPowerOn>;
 
 const leavesTheGame: Story["play"] = async ({ args, canvas }) => {
   await waitFor(() => expect(args.onComplete).toHaveBeenCalledOnce(), { timeout: 2000 });
+  await expect(args.onIgnite).toHaveBeenCalledOnce();
   await expect(canvas.queryByTestId("launch-power-on")).toBeNull();
 };
 
@@ -57,6 +64,7 @@ export const CoverWaiting: Story = {
   play: async ({ args, canvas }) => {
     await waitFor(() => expect(args.onCoverPainted).toHaveBeenCalledOnce());
     await expect(args.onComplete).not.toHaveBeenCalled();
+    await expect(args.onIgnite).not.toHaveBeenCalled();
     await expect(canvas.getByTestId("launch-power-on")).toBeVisible();
   },
 };

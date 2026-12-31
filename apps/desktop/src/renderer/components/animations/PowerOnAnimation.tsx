@@ -10,6 +10,8 @@ interface PowerOnAnimationProps {
   displayType: DisplayType;
   onComplete: () => void;
   onCoverPainted: () => void;
+  /** The screen comes to life: when the power-on sound should play. */
+  onIgnite: () => void;
   reducedMotion: boolean;
   /** The launch art covers the game until this is true. */
   started: boolean;

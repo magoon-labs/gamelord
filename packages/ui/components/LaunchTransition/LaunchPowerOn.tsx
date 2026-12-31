@@ -14,6 +14,8 @@ export interface LaunchPowerOnProps {
   onComplete?: () => void;
   /** Called when the cover has painted, so the window can be shown. */
   onCoverPainted?: () => void;
+  /** Called when the screen comes to life: as the bright line ignites, or right away without one. */
+  onIgnite?: () => void;
   /** The cover holds still until this is true. */
   started: boolean;
   title: string;
@@ -40,13 +42,14 @@ export const LaunchPowerOn: React.FC<LaunchPowerOnProps> = ({
   coverArt,
   onComplete,
   onCoverPainted,
+  onIgnite,
   started,
   title,
   variant,
 }) => {
   const rootRef = useRef<HTMLDivElement>(null);
-  const callbacksRef = useRef({ onComplete, onCoverPainted });
-  callbacksRef.current = { onComplete, onCoverPainted };
+  const callbacksRef = useRef({ onComplete, onCoverPainted, onIgnite });
+  callbacksRef.current = { onComplete, onCoverPainted, onIgnite };
 
   useEffect(() => {
     let cancelled = false;
@@ -66,8 +69,15 @@ export const LaunchPowerOn: React.FC<LaunchPowerOnProps> = ({
     if (!started) {
       return;
     }
-    const timer = setTimeout(() => callbacksRef.current.onComplete?.(), DURATION[variant]);
-    return () => clearTimeout(timer);
+    const ignite = setTimeout(
+      () => callbacksRef.current.onIgnite?.(),
+      variant === "crt" ? GLASS_HOLD_MS : 0,
+    );
+    const complete = setTimeout(() => callbacksRef.current.onComplete?.(), DURATION[variant]);
+    return () => {
+      clearTimeout(ignite);
+      clearTimeout(complete);
+    };
   }, [started, variant]);
 
   const isCrt = variant === "crt";
