@@ -1122,6 +1122,7 @@ export const GameWindow: React.FC = () => {
           displayType={displayType}
           coverArt={game.coverArt}
           title={game.title}
+          reducedMotion={api.prefersReducedMotion}
           started={launchPhase === "powering-on"}
           onCoverPainted={api.notifyLaunchCoverPainted}
           onComplete={handlePowerOnComplete}

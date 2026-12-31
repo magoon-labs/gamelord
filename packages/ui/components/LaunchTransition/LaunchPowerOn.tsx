@@ -80,7 +80,7 @@ export const LaunchPowerOn: React.FC<LaunchPowerOnProps> = ({
               `launch-fade-out ${DURATION.crt - IGNITE_MS}ms ease-out ${IGNITE_MS}ms`,
             ),
             background:
-              "repeating-linear-gradient(0deg, transparent 0 2px, rgba(0,0,0,.35) 2px 4px), rgba(200,230,255,.75)",
+              "repeating-linear-gradient(0deg, transparent 0 2px, rgba(0,0,0,.35) 2px 4px), radial-gradient(ellipse at center, rgba(190,225,255,.6), rgba(60,130,200,.2) 75%)",
           }}
         />
       )}

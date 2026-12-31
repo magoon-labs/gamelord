@@ -1,3 +1,6 @@
+/** Tells the game window to use a plain fade instead of the power-on animation. */
+export const REDUCED_MOTION_ARG = "--gamelord-reduced-motion";
+
 export interface LaunchFlightBounds {
   height: number;
   width: number;

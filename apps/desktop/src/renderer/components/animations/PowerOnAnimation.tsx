@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React from "react";
 import { LaunchPowerOn } from "@gamelord/ui";
 import type { DisplayType } from "../../../types/displayType";
 import { LCDHandheldAnimation } from "./LCDHandheldAnimation";
@@ -10,6 +10,7 @@ interface PowerOnAnimationProps {
   displayType: DisplayType;
   onComplete: () => void;
   onCoverPainted: () => void;
+  reducedMotion: boolean;
   /** The launch art covers the game until this is true. */
   started: boolean;
   title: string;
@@ -22,12 +23,10 @@ interface PowerOnAnimationProps {
 export const PowerOnAnimation: React.FC<PowerOnAnimationProps> = ({
   displayType,
   onComplete,
+  reducedMotion,
   started,
   ...cover
 }) => {
-  const [reducedMotion] = useState(
-    () => window.matchMedia("(prefers-reduced-motion: reduce)").matches,
-  );
   if (reducedMotion || displayType === "crt") {
     return (
       <LaunchPowerOn

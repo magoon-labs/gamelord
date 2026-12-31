@@ -22,6 +22,7 @@ import { getDisplayType } from "../types/displayType";
 import type { EmulationWorkerClient } from "./emulator/EmulationWorkerClient";
 import type { AVInfo } from "./workers/core-worker-protocol";
 import { animateWindowClose } from "./windowCloseAnimation";
+import { REDUCED_MOTION_ARG } from "../types/launchFlight";
 import { isSameDisplay, LaunchFlight } from "./launchFlight";
 import { manageWindowState, saveWindowStateNow, type WindowStateConfig } from "./utils/windowState";
 import { gameWindowLog } from "./logger";
@@ -39,6 +40,8 @@ const HANDOVER_MS = 50;
 
 /** Max time to wait for the renderer's shutdown animation + OS window fade before force-closing. */
 const SHUTDOWN_ANIMATION_TIMEOUT = 2000;
+
+const prefersReducedMotion = () => systemPreferences.getAnimationSettings().prefersReducedMotion;
 
 export class GameWindowManager extends EventEmitter {
   private gameWindows = new Map<string, BrowserWindow>();
@@ -62,7 +65,7 @@ export class GameWindowManager extends EventEmitter {
   /** Start loading the cover art flight, so it's ready by the time the core is. */
   prepareLaunchFlight(): void {
     this.cancelLaunchFlight();
-    if (!systemPreferences.getAnimationSettings().prefersReducedMotion) {
+    if (!prefersReducedMotion()) {
       this.pendingFlight = new LaunchFlight(this.preloadPath);
     }
   }
@@ -153,7 +156,10 @@ export class GameWindowManager extends EventEmitter {
       show: false,
       webPreferences: {
         preload: this.preloadPath,
-        additionalArguments: sentryRendererArguments(),
+        additionalArguments: [
+          ...sentryRendererArguments(),
+          ...(prefersReducedMotion() ? [REDUCED_MOTION_ARG] : []),
+        ],
         contextIsolation: true,
         nodeIntegration: false,
         // Required for WebGL drawingBufferToneMapping({ mode: 'extended' })

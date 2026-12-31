@@ -24,6 +24,8 @@ export interface LaunchFlightProps {
 
 export const LAUNCH_FLIGHT_DURATION = 460;
 
+/** Matches the rounded corners macOS gives the game window. */
+const WINDOW_RADIUS = "16px";
 const LIFT_SCALE = 1.08;
 const LIFT_HEIGHT = 12;
 
@@ -69,14 +71,20 @@ export const LaunchFlight: React.FC<LaunchFlightProps> = ({
       callbacksRef.current.onStarted?.();
       animation = art.animate(
         [
-          { ...frame(from), boxShadow: "0 0 0 rgba(0,0,0,0)", easing: "cubic-bezier(.3,0,.5,1)" },
+          {
+            ...frame(from),
+            borderRadius: "0px",
+            boxShadow: "0 0 0 rgba(0,0,0,0)",
+            easing: "cubic-bezier(.3,0,.5,1)",
+          },
           {
             ...frame(lifted(from)),
+            borderRadius: "4px",
             boxShadow: "0 24px 48px rgba(0,0,0,.5)",
             easing: "cubic-bezier(.6,0,.1,1)",
             offset: 0.25,
           },
-          { ...frame(to), boxShadow: "0 16px 40px rgba(0,0,0,.4)" },
+          { ...frame(to), borderRadius: WINDOW_RADIUS, boxShadow: "0 16px 40px rgba(0,0,0,.4)" },
         ],
         { duration, fill: "forwards" },
       );

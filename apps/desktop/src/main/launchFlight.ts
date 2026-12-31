@@ -19,10 +19,17 @@ interface FlyOptions {
   to: LaunchFlightBounds;
 }
 
-/** The area a flight needs, in screen coordinates. */
-export function flightArea(from: LaunchFlightBounds, to: LaunchFlightBounds): LaunchFlightBounds {
+/**
+ * The area a flight needs, in screen coordinates. It starts no higher than `minY`:
+ * macOS pushes windows down out of the menu bar, which would move the art with it.
+ */
+export function flightArea(
+  from: LaunchFlightBounds,
+  to: LaunchFlightBounds,
+  minY: number,
+): LaunchFlightBounds {
   const x = Math.min(from.x, to.x) - PADDING;
-  const y = Math.min(from.y, to.y) - PADDING;
+  const y = Math.max(minY, Math.min(from.y, to.y) - PADDING);
   return {
     height: Math.max(from.y + from.height, to.y + to.height) + PADDING - y,
     width: Math.max(from.x + from.width, to.x + to.width) + PADDING - x,
@@ -87,7 +94,7 @@ export class LaunchFlight {
       if (this.window.isDestroyed()) {
         return;
       }
-      this.window.setBounds(flightArea(from, to));
+      this.window.setBounds(flightArea(from, to, screen.getDisplayMatching(to).workArea.y));
       // The OS may have moved the window, so place the art from where it really is.
       const origin = this.window.getBounds();
       const place = (bounds: LaunchFlightBounds) => ({

@@ -195,6 +195,7 @@ export interface GamelordAPI {
 
   // Game input (native mode)
   notifyGameWindowReady: () => void;
+  prefersReducedMotion: boolean;
   notifyLaunchCoverPainted: () => void;
   launchFlight: {
     ready: () => void;

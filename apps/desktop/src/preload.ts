@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from "electron";
 import { SENTRY_ENABLED_ARG } from "./types/sentry";
 import { GAME_FRAME_PORT_MESSAGE } from "./types/gameFramePort";
+import { REDUCED_MOTION_ARG } from "./types/launchFlight";
 
 // Hands the worker's video and audio port to the page. It goes through
 // window.postMessage because contextBridge would copy every frame.
@@ -222,6 +223,9 @@ contextBridge.exposeInMainWorld("gamelord", {
   // Whether the main process initialized Sentry. The renderer SDK only starts
   // when this is true (see SENTRY_ENABLED_ARG).
   sentryEnabled: process.argv.includes(SENTRY_ENABLED_ARG),
+
+  // The OS reduced motion setting when this window opened, for game windows only.
+  prefersReducedMotion: process.argv.includes(REDUCED_MOTION_ARG),
 
   // Auto-updates
   updates: {

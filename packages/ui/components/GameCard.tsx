@@ -219,6 +219,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
           disabled
             ? "pointer-events-none opacity-50"
             : "hover:scale-[1.15] hover:z-10 cursor-pointer",
+          isAirborne && "game-card-airborne",
           isLaunching && "game-card-active cursor-wait z-10 scale-[1.15]",
           className,
         )}
