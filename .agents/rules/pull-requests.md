@@ -35,9 +35,9 @@ For Electron UI changes, use `agent-browser` against the running app as document
 
 **Attach a demo video to UI PRs that change motion, animation, or interaction** (anything a still image can't show). Record it with the demo recorder (`node scripts/record-demo.mjs <scenario> /tmp/<name>.mp4`; see "Demo videos" in `agent-browser.md`), using a scenario that walks through the changed behavior. Upload the MP4 with `gh pr edit --attach` and put it in the PR body under `Screenshots / Video`.
 
-After capturing screenshots, upload them to Vercel Blob using `scripts/upload-screenshot.sh` and embed the returned URL in the PR body. The script requires `BLOB_READ_WRITE_TOKEN` — source it from `apps/desktop/.env` before calling. See `screenshot-hosting.md` for the full workflow (includes both Storybook and app capture methods).
+Upload images and videos with `gh pr create --attach` or `gh pr edit --attach` (`gh` 2.99 or newer). It uses your GitHub login, so no other token is needed. See `screenshot-hosting.md` for the full workflow (includes both Storybook and app capture methods).
 
-Generated screenshots and videos belong in the PR body, not the Git diff. Save them outside the repository (for example, under `/tmp`), upload them externally, and embed the resulting URLs under `Screenshots / Video`. Never commit generated verification media to the branch.
+Generated screenshots and videos belong in the PR body, not the Git diff. Save them outside the repository (for example, under `/tmp`), and attach them under `Screenshots / Video`. Never commit generated verification media to the branch.
 
 If the user provides media, embed it in the PR body using GitHub markdown (`![description](url)` or a `<video>` tag). If screenshots can't be captured or provided, note in the PR body that a visual is pending.
 
