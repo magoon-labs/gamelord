@@ -1,6 +1,6 @@
 /// Screen shaders for the game image, as WGSL for `ui.Window.set_image_effect`. Ported from the
 /// Electron app's GLSL presets in `packages/ui/webgl/shaders.ts`.
-namespace blood_spike.shaders
+namespace gamelord_player.shaders
 
 @derive(Copy, Eq, Show)
 pub enum Preset {

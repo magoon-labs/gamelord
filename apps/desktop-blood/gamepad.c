@@ -1,4 +1,4 @@
-/* Gamepads for the Blood spike, through SDL3's controller database. Blood's `ui` has no desktop
+/* Gamepads for the Blood player, through SDL3's controller database. Blood's `ui` has no desktop
  * gamepad input. Only SDL's gamepad subsystem starts: no SDL window, video or audio. */
 #include <SDL3/SDL.h>
 #include <stdint.h>

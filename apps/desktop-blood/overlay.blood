@@ -1,6 +1,6 @@
 /// The controls shown over the game: a title bar and a control bar that slide in when the pointer
 /// moves and away again when it rests.
-namespace blood_spike.overlay
+namespace gamelord_player.overlay
 
 @derive(Copy, Eq)
 pub enum Menu { Closed, Speed, Shader, Settings }
@@ -19,7 +19,7 @@ pub enum Act {
     Load
     ToggleMute
     SetVolume { volume: f32 }
-    SetShader { shader: blood_spike.shaders.Preset }
+    SetShader { shader: gamelord_player.shaders.Preset }
     Screenshot
     ToggleFps
     ToggleHdr
@@ -68,7 +68,7 @@ pub struct Controls {
     slot: u32 = 0
     volume: f32 = 1.0
     muted: bool = false
-    shader: blood_spike.shaders.Preset = .Pixel
+    shader: gamelord_player.shaders.Preset = .Pixel
     controllers: u32 = 0
     show_fps: bool = false
     /// Frames shown per second, measured by the player's loop.
@@ -81,7 +81,7 @@ pub struct Controls {
     sfx_volume: f32 = 0.5
     request: Request = .None
     /// The sound the last action makes; the player's loop plays it.
-    sound: Option<blood_spike.sfx.Sound> = .None
+    sound: Option<gamelord_player.sfx.Sound> = .None
     notice: Notice = .None
     notice_until_ns: u64 = 0
     /// How far in the bars, the menu and the message are, 0 to 1. `tick` moves them along with the
@@ -104,7 +104,7 @@ const SHORTCUTS_WIDTH: f32 = 950.0
 const LABELS_WIDTH: f32 = 860.0
 
 /// What doing `act` sounds like. A load only sounds once it has worked.
-fn Controls.sound_of(c: Controls, act: Act) -> Option<blood_spike.sfx.Sound> {
+fn Controls.sound_of(c: Controls, act: Act) -> Option<gamelord_player.sfx.Sound> {
     match act {
         .TogglePause => .Some(if c.paused { .Resume } else { .Pause })
         .ToggleFast => .Some(.FastForward)
@@ -234,7 +234,7 @@ fn trace(mut c: ui.canvas.Ctx, points: [(f32, f32)], unit: f32, pen: ui.canvas.S
     }
 }
 
-fn icon(mut v: ui.View<blood_spike.play.Msg>, key: str, icon: Icon, size: f32, ink: ui.Color) {
+fn icon(mut v: ui.View<gamelord_player.play.Msg>, key: str, icon: Icon, size: f32, ink: ui.Color) {
     v.canvas(key, ui.Size { w: size, h: size }) { mut c, _ =>
         let unit = size / 24.0
         let pen = ui.canvas.StrokeStyle { width: 2.0 * unit, ink, caps: ui.CAP_ROUND }
@@ -303,7 +303,7 @@ fn icon(mut v: ui.View<blood_spike.play.Msg>, key: str, icon: Icon, size: f32, i
     v.decorative()
 }
 
-fn message(act: Act) -> blood_spike.play.Msg { .Control { act } }
+fn message(act: Act) -> gamelord_player.play.Msg { .Control { act } }
 
 /// How a bar button looks.
 @derive(Copy)
@@ -312,7 +312,7 @@ struct Look { icon: Icon, icon_size: f32 = 20.0, ink: ui.Color, hover: ui.Color,
 fn Look.bar(icon: Icon) -> Look { Look { icon, ink: white(1.0), hover: white(0.2) } }
 
 /// A button with an icon and, when `text` isn't empty, a caption. `name` is what a screen reader says.
-fn bar_button(mut v: ui.View<blood_spike.play.Msg>, key: str, name: str, text: str, look: Look, act: Act) {
+fn bar_button(mut v: ui.View<gamelord_player.play.Msg>, key: str, name: str, text: str, look: Look, act: Act) {
     let body = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(look.pad, 0.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(look.hover) })
     v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: look.height }, align: .Center, gap: 8.0, style: body }) { mut v =>
         v.on_click(message(act))
@@ -333,7 +333,7 @@ fn volume_at(x: f32) -> f32 { std.num.clamp((x - THUMB / 2.0) / (SLIDER_WIDTH - 
 
 /// Sets the game's volume, or with `sfx` that of the interface sounds. `ui.kit.slider` can't be
 /// recoloured, and its accent is red.
-fn volume_slider(mut v: ui.View<blood_spike.play.Msg>, key: str, name: str, volume: f32, sfx: bool) {
+fn volume_slider(mut v: ui.View<gamelord_player.play.Msg>, key: str, name: str, volume: f32, sfx: bool) {
     let travel = (SLIDER_WIDTH - THUMB) * volume
     v.stack(key, ui.Box { w: .Fixed { pt: SLIDER_WIDTH }, h: .Fixed { pt: 24.0 } }) { mut v =>
         v.on_drag { drag =>
@@ -355,7 +355,7 @@ fn volume_slider(mut v: ui.View<blood_spike.play.Msg>, key: str, name: str, volu
     }
 }
 
-fn menu_item(mut v: ui.View<blood_spike.play.Msg>, key: str, label: str, chosen: bool, accent: ui.Color, act: Act) {
+fn menu_item(mut v: ui.View<gamelord_player.play.Msg>, key: str, label: str, chosen: bool, accent: ui.Color, act: Act) {
     let style = v.style(ui.Style {
         pad: ui.Insets.xy(16.0, 8.0)
         bg: .Some(if chosen { white(0.1) } else { ui.Color.clear() })
@@ -371,7 +371,7 @@ fn menu_item(mut v: ui.View<blood_spike.play.Msg>, key: str, label: str, chosen:
 fn on_off(on: bool) -> str { if on { "ON" } else { "OFF" } }
 
 /// A setting that is on or off.
-fn switch_item(mut v: ui.View<blood_spike.play.Msg>, key: str, label: str, on: bool, state: str, act: Act) {
+fn switch_item(mut v: ui.View<gamelord_player.play.Msg>, key: str, label: str, on: bool, state: str, act: Act) {
     let style = v.style(ui.Style { pad: ui.Insets.xy(16.0, 8.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.1)) })
     v.row(key, ui.Box { align: .Center, justify: .SpaceBetween, style }) { mut v =>
         v.on_click(message(act))
@@ -383,7 +383,7 @@ fn switch_item(mut v: ui.View<blood_spike.play.Msg>, key: str, label: str, on: b
     }
 }
 
-fn settings(mut v: ui.View<blood_spike.play.Msg>, c: Controls) {
+fn settings(mut v: ui.View<gamelord_player.play.Msg>, c: Controls) {
     switch_item(mut v, "fps", "Show FPS", c.show_fps, on_off(c.show_fps), .ToggleFps)
     switch_item(mut v, "hdr", "HDR", c.hdr_active, if c.hdr && !c.hdr_active { "UNAVAILABLE" } else { on_off(c.hdr) }, .ToggleHdr)
     switch_item(mut v, "sfx", "UI Sounds", c.sfx, on_off(c.sfx), .ToggleSfx)
@@ -398,7 +398,7 @@ fn settings(mut v: ui.View<blood_spike.play.Msg>, c: Controls) {
 }
 
 /// The open menu, sitting on the control bar above the button that opened it.
-fn menu(mut v: ui.View<blood_spike.play.Msg>, c: Controls) {
+fn menu(mut v: ui.View<gamelord_player.play.Msg>, c: Controls) {
     if c.menu == .Closed { return }
     // The shader button is one button in from the right.
     let right = if c.menu == .Shader { SIDE_PAD + 48.0 } else { SIDE_PAD }
@@ -425,7 +425,7 @@ fn menu(mut v: ui.View<blood_spike.play.Msg>, c: Controls) {
     }
 }
 
-fn title_bar(mut v: ui.View<blood_spike.play.Msg>, title: str, core: str) {
+fn title_bar(mut v: ui.View<gamelord_player.play.Msg>, title: str, core: str) {
     let bar = v.style(ui.Style { bg: .Some(black(0.8)), pad: ui.Insets.xy(16.0, 0.0) })
     v.row("title-bar", ui.Box { h: .Fixed { pt: TOP_HEIGHT }, align: .Center, style: bar }) { mut v =>
         v.spacer("balance", .Fixed { pt: 28.0 }, .Fixed { pt: 1.0 })
@@ -444,7 +444,7 @@ fn caption_for(name: str, key: str, width: f32) -> str {
     if width >= SHORTCUTS_WIDTH { "$name ($key)" } else if width >= LABELS_WIDTH { name.clone() } else { "" }
 }
 
-fn control_bar(mut v: ui.View<blood_spike.play.Msg>, c: Controls, width: f32) {
+fn control_bar(mut v: ui.View<gamelord_player.play.Msg>, c: Controls, width: f32) {
     let bar = v.style(ui.Style { bg: .Some(black(0.8)), pad: ui.Insets.xy(SIDE_PAD, 0.0) })
     v.row("control-bar", ui.Box { h: .Fixed { pt: BOTTOM_HEIGHT }, align: .Center, justify: .SpaceBetween, style: bar }) { mut v =>
         v.row("playback", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
@@ -495,7 +495,7 @@ fn control_bar(mut v: ui.View<blood_spike.play.Msg>, c: Controls, width: f32) {
 
 /// Draws the controls inside a full-window stack. Nothing is declared while they are away, so they
 /// cost nothing during play.
-pub fn draw(mut v: ui.View<blood_spike.play.Msg>, c: Controls, title: str, core: str) {
+pub fn draw(mut v: ui.View<gamelord_player.play.Msg>, c: Controls, title: str, core: str) {
     if c.show_fps {
         v.col("fps", ui.Box { align: .Start, pad: ui.Insets.all(8.0) }) { mut v =>
             let badge = v.style(ui.Style { bg: .Some(black(0.6)), radius: 4.0, pad: ui.Insets.xy(8.0, 4.0), overlay: true, blocks_input: false })

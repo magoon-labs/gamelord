@@ -1,9 +1,9 @@
 /// Needs the changes in `blood-patches/`, so it builds as a member of a patched Blood checkout: see
 /// `build-patched.sh`.
 Package {
-    name: "blood_spike"
+    name: "gamelord_player"
     version: "0.1.0"
-    entry: "blood_spike.main"
+    entry: "gamelord_player.main"
     deps: [Dep { name: "image" }, Dep { name: "ui", allow_ffi: true }, Dep { name: "ui.app", allow_ffi: true }]
     ffi: Ffi {
         symbols: ["gl_*"]

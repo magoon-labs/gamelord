@@ -1,4 +1,4 @@
-/* Minimal libretro frontend shim for the Blood spike.
+/* Minimal libretro frontend shim for the Blood player.
  *
  * libretro delivers video, audio and input through C callbacks that carry no context pointer,
  * so the callback state has to live in C globals. This file owns that state and exposes a flat,

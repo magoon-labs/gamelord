@@ -1,5 +1,5 @@
 /// Gamepad input through the SDL3 shim in `gamepad.c`.
-namespace blood_spike.gamepad
+namespace gamelord_player.gamepad
 
 /// How many controllers can play at once.
 pub const PORTS: u32 = 4

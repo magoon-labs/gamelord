@@ -1,6 +1,6 @@
 /// Headless libretro runner: loads a core and a ROM, emulates a number of frames, and writes the
-/// last frame as a PNG. Step 1 of the Blood port spike.
-namespace blood_spike
+/// last frame as a PNG.
+namespace gamelord_player
 
 /// The C shim in `retro_host.c`. libretro's callbacks carry no context pointer, so the shim keeps
 /// their state and Blood pulls frames and audio out after each `run`.
@@ -66,7 +66,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, Retro } {
         let args = std.os.args()
         if args.len() < 4 {
-            std.sys.Stdio.eprintln("usage: blood_spike CORE ROM FRAMES OUT.png")
+            std.sys.Stdio.eprintln("usage: gamelord_player CORE ROM FRAMES OUT.png")
             return 2
         }
         let frames = std.num.parse_u64(args[2]) ?? 60

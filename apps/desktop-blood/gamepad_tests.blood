@@ -1,5 +1,5 @@
 /// Gamepad input checked with SDL virtual controllers.
-namespace blood_spike.gamepad_tests
+namespace gamelord_player.gamepad_tests
 
 /// The controllers in `gamepad_virtual.c`.
 extern service VirtualPads {
@@ -11,16 +11,16 @@ extern service VirtualPads {
 }
 
 /// What `instance` holds down after a poll.
-fn held(instance: u32) -> u32 needs { blood_spike.gamepad.Gamepads, VirtualPads } {
-    blood_spike.gamepad.Gamepads.poll()
-    blood_spike.gamepad.Gamepads.state(VirtualPads.port(instance).to_u32())
+fn held(instance: u32) -> u32 needs { gamelord_player.gamepad.Gamepads, VirtualPads } {
+    gamelord_player.gamepad.Gamepads.poll()
+    gamelord_player.gamepad.Gamepads.state(VirtualPads.port(instance).to_u32())
 }
 
 // One test, because SDL's controller state is shared by the whole process.
 test "controllers plug in, map by position, and give up their port when unplugged" {
-    provide { blood_spike.gamepad.Gamepads, VirtualPads } {
-        assert blood_spike.gamepad.Gamepads.state(blood_spike.gamepad.PORTS) == 0
-        assert blood_spike.gamepad.Gamepads.open() == 0
+    provide { gamelord_player.gamepad.Gamepads, VirtualPads } {
+        assert gamelord_player.gamepad.Gamepads.state(gamelord_player.gamepad.PORTS) == 0
+        assert gamelord_player.gamepad.Gamepads.open() == 0
         let first = VirtualPads.attach()
         let second = VirtualPads.attach()
         assert first != 0 && second != 0
@@ -57,11 +57,11 @@ test "controllers plug in, map by position, and give up their port when unplugge
         let port = VirtualPads.port(first)
         let other = VirtualPads.port(second)
         VirtualPads.detach(first)
-        blood_spike.gamepad.Gamepads.poll()
-        assert blood_spike.gamepad.Gamepads.state(port.to_u32()) == 0
+        gamelord_player.gamepad.Gamepads.poll()
+        assert gamelord_player.gamepad.Gamepads.state(port.to_u32()) == 0
         let third = VirtualPads.attach()
         assert held(third) == 0
         assert VirtualPads.port(third) == port && VirtualPads.port(second) == other
-        blood_spike.gamepad.Gamepads.close()
+        gamelord_player.gamepad.Gamepads.close()
     }
 }

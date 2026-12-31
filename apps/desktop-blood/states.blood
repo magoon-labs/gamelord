@@ -1,6 +1,6 @@
 /// Save states on disk, one file per slot. They live apart from the Electron app's save states so
-/// the spike can't overwrite them.
-namespace blood_spike.states
+/// the player can't overwrite them.
+namespace gamelord_player.states
 
 /// The file name in `path` without its folders and extension.
 pub fn stem(path: str) -> str {
@@ -15,11 +15,11 @@ pub fn stem(path: str) -> str {
 fn file(directory: str, slot: u32) -> str { "$directory/state-$slot.sav" }
 
 /// Saves the running game to `slot`.
-pub fn save(directory: str, slot: u32) -> blood_spike.overlay.Notice needs { std.sys.Fs, blood_spike.Retro } {
-    let size = blood_spike.Retro.state_size().to_u64()
+pub fn save(directory: str, slot: u32) -> gamelord_player.overlay.Notice needs { std.sys.Fs, gamelord_player.Retro } {
+    let size = gamelord_player.Retro.state_size().to_u64()
     if size == 0 { return .SaveFailed { slot } }
     let data: Vec<u8> = Vec.filled(size, 0)
-    if blood_spike.Retro.state_save(mut data) != 0 { return .SaveFailed { slot } }
+    if gamelord_player.Retro.state_save(mut data) != 0 { return .SaveFailed { slot } }
     try {
         std.sys.Fs.make_dir_all(directory)?
         std.sys.Fs.write(file(directory, slot), data)?
@@ -30,20 +30,20 @@ pub fn save(directory: str, slot: u32) -> blood_spike.overlay.Notice needs { std
 }
 
 /// Restores the game from `slot`.
-pub fn load(directory: str, slot: u32) -> blood_spike.overlay.Notice needs { std.sys.Fs, blood_spike.Retro } {
+pub fn load(directory: str, slot: u32) -> gamelord_player.overlay.Notice needs { std.sys.Fs, gamelord_player.Retro } {
     let path = file(directory, slot)
     try {
         if !std.sys.Fs.exists(path)? { return .Empty { slot } }
         let data = std.sys.Fs.read(path)?
-        if blood_spike.Retro.state_load(data.view_of()) == 0 { .Loaded { slot } } else { .LoadFailed { slot } }
+        if gamelord_player.Retro.state_load(data.view_of()) == 0 { .Loaded { slot } } else { .LoadFailed { slot } }
     } catch {
         std.sys.IoError { .. } => .LoadFailed { slot }
     }
 }
 
 /// Saves the picture on screen as a PNG next to the save states, as the core drew it.
-pub fn screenshot(directory: str) -> blood_spike.overlay.Notice needs { std.sys.Fs, std.sys.Clock, blood_spike.Retro } {
-    let picture = blood_spike.frame()
+pub fn screenshot(directory: str) -> gamelord_player.overlay.Notice needs { std.sys.Fs, std.sys.Clock, gamelord_player.Retro } {
+    let picture = gamelord_player.frame()
     if picture.pixels.is_empty() { return .ScreenshotFailed }
     try {
         let png = image.png.encode(picture)?
@@ -62,7 +62,7 @@ test "a state folder is named after the ROM" {
 }
 
 test "saving without a game running fails and an unused slot is reported as empty" {
-    provide { std.sys.Host, blood_spike.Retro } {
+    provide { std.sys.Host, gamelord_player.Retro } {
         assert save("/nonexistent", 3) == .SaveFailed { slot: 3 }
         assert load("/nonexistent", 3) == .Empty { slot: 3 }
         assert screenshot("/nonexistent") == .ScreenshotFailed

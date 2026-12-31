@@ -1,16 +1,16 @@
 /// The player's controls, driven through the same scene and update the window uses.
-namespace blood_spike.overlay_tests
+namespace gamelord_player.overlay_tests
 
-fn draw(s: blood_spike.play.State, mut v: ui.View<blood_spike.play.Msg>) { blood_spike.play.draw(s, "Game", "Core", mut v) }
-fn on(mut s: blood_spike.play.State, move msg: blood_spike.play.Msg, move cmds: ui.Cmds<blood_spike.play.Msg>) -> ui.Cmds<blood_spike.play.Msg> {
-    blood_spike.play.update(mut s, move msg, mut cmds)
+fn draw(s: gamelord_player.play.State, mut v: ui.View<gamelord_player.play.Msg>) { gamelord_player.play.draw(s, "Game", "Core", mut v) }
+fn on(mut s: gamelord_player.play.State, move msg: gamelord_player.play.Msg, move cmds: ui.Cmds<gamelord_player.play.Msg>) -> ui.Cmds<gamelord_player.play.Msg> {
+    gamelord_player.play.update(mut s, move msg, mut cmds)
     move cmds
 }
 
 const SECOND: u64 = 1000000000
 
 test "the pointer resting where the window opened shows nothing, and moving it does" {
-    let c = blood_spike.overlay.Controls {}
+    let c = gamelord_player.overlay.Controls {}
     c.track_pointer(.Some((50.0, 300.0)), 720.0, 0)
     c.track_pointer(.Some((50.0, 300.0)), 720.0, 0)
     assert !c.visible
@@ -23,7 +23,7 @@ test "the pointer resting where the window opened shows nothing, and moving it d
 }
 
 test "leaving the window puts the controls away, but only once they were pointed at" {
-    let c = blood_spike.overlay.Controls { visible: true }
+    let c = gamelord_player.overlay.Controls { visible: true }
     c.track_pointer(.None, 720.0, 0)
     assert c.visible
     c.track_pointer(.Some((50.0, 700.0)), 720.0, 0)
@@ -33,7 +33,7 @@ test "leaving the window puts the controls away, but only once they were pointed
 }
 
 test "the controls stay while the pointer is on a bar or a menu is open" {
-    let c = blood_spike.overlay.Controls {}
+    let c = gamelord_player.overlay.Controls {}
     c.track_pointer(.Some((50.0, 300.0)), 720.0, 0)
     c.track_pointer(.Some((50.0, 700.0)), 720.0, 0)
     c.tick(SECOND)
@@ -48,7 +48,7 @@ test "the controls stay while the pointer is on a bar or a menu is open" {
 }
 
 test "the bars slide in over a few frames and a message fades out after its time" {
-    let c = blood_spike.overlay.Controls {}
+    let c = gamelord_player.overlay.Controls {}
     let frame = SECOND / 60
     c.tick(SECOND)
     assert c.bars == 0.0
@@ -66,7 +66,7 @@ test "the bars slide in over a few frames and a message fades out after its time
 }
 
 test "fast forward remembers the last speed chosen, and raising the volume unmutes" {
-    let c = blood_spike.overlay.Controls {}
+    let c = gamelord_player.overlay.Controls {}
     c.act(.SetSpeed { speed: 4 })
     c.act(.ToggleFast)
     assert c.speed == 1
@@ -79,7 +79,7 @@ test "fast forward remembers the last speed chosen, and raising the volume unmut
 }
 
 test "each action makes its own sound, and a load only once it has worked" {
-    let c = blood_spike.overlay.Controls {}
+    let c = gamelord_player.overlay.Controls {}
     c.act(.TogglePause)
     assert c.sound == .Some(.Pause)
     c.act(.TogglePause)
@@ -99,7 +99,7 @@ test "each action makes its own sound, and a load only once it has worked" {
 }
 
 test "changing a setting keeps the menu open, and turning the sounds off is silent" {
-    let c = blood_spike.overlay.Controls {}
+    let c = gamelord_player.overlay.Controls {}
     c.act(.Toggle { menu: .Settings })
     c.act(.ToggleFps)
     c.act(.SetSfxVolume { volume: 0.25 })
@@ -116,10 +116,10 @@ test "changing a setting keeps the menu open, and turning the sounds off is sile
 }
 
 test "clicking a button works it once and the keyboard still plays the game" {
-    let s = blood_spike.play.State {}
+    let s = gamelord_player.play.State {}
     s.controls.visible = true
     s.controls.bars = 1.0
-    let w = ui.Scene.open<blood_spike.play.Msg>(256, 960.0, 720.0)
+    let w = ui.Scene.open<gamelord_player.play.Msg>(256, 960.0, 720.0)
     let sh = ui.Window.headless(.Dark)
     let text = ui.OutlineText {}
     let _ = w.step_with(s, mut sh, text, draw)
@@ -138,10 +138,10 @@ test "clicking a button works it once and the keyboard still plays the game" {
 }
 
 test "dragging the volume slider follows the pointer past its ends" {
-    let s = blood_spike.play.State {}
+    let s = gamelord_player.play.State {}
     s.controls.visible = true
     s.controls.bars = 1.0
-    let w = ui.Scene.open<blood_spike.play.Msg>(256, 960.0, 720.0)
+    let w = ui.Scene.open<gamelord_player.play.Msg>(256, 960.0, 720.0)
     let sh = ui.Window.headless(.Dark)
     let text = ui.OutlineText {}
     let _ = w.step_with(s, mut sh, text, draw)

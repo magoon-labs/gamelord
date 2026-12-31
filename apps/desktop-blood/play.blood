@@ -1,6 +1,6 @@
 /// Windowed player: runs a core in a `pkg/ui` window with sound, keyboard and gamepad input.
-/// Step 2 of the Blood port spike.
-namespace blood_spike.play
+/// The player itself: `gamelord-player CORE ROM`.
+namespace gamelord_player.play
 
 @derive(Copy, Eq)
 pub enum Msg {
@@ -10,14 +10,14 @@ pub enum Msg {
     Pad { bit: u32, down: bool }
     /// The window's size, scale or focus changed.
     Window { focused: bool }
-    Control { act: blood_spike.overlay.Act }
+    Control { act: gamelord_player.overlay.Act }
 }
 
 pub struct State {
     /// Held joypad buttons, one bit per libretro joypad id.
     pad: u32 = 0
-    controls: blood_spike.overlay.Controls = blood_spike.overlay.Controls {}
-    power: blood_spike.power.Power = blood_spike.power.Power {}
+    controls: gamelord_player.overlay.Controls = gamelord_player.overlay.Controls {}
+    power: gamelord_player.power.Power = gamelord_player.power.Power {}
     /// What `power` is drawn through; none until its first upload.
     power_image: ui.ImageId = ui.ImageId.none()
     /// When the next emulated frame is due, on the runner's clock.
@@ -74,7 +74,7 @@ fn fit(window: ui.Size, aspect: f32) -> ui.Size {
 }
 
 /// The control a key drives, if any.
-fn shortcut(key: ui.KeyIn, shader: blood_spike.shaders.Preset) -> Option<blood_spike.overlay.Act> {
+fn shortcut(key: ui.KeyIn, shader: gamelord_player.shaders.Preset) -> Option<gamelord_player.overlay.Act> {
     match key {
         .Space => .Some(.TogglePause)
         .Tab => .Some(.ToggleFast)
@@ -96,7 +96,7 @@ fn draw(s: State, title: str, core: str, mut v: ui.View<Msg>) {
         v.col("picture", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.image("screen", picture, s.screen)
         }
-        blood_spike.overlay.draw(mut v, s.controls, title, core)
+        gamelord_player.overlay.draw(mut v, s.controls, title, core)
         if s.power.showing() {
             let above = v.style(ui.Style { overlay: true, blocks_input: false })
             v.col("power", ui.Box { h: .Fill, style: above }) { mut v =>
@@ -165,10 +165,10 @@ fn option(args: Vec<str>, name: str) -> Option<str> {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, blood_spike.Retro, AudioOut, ui.ImageEffectHost, ui.HdrHost, blood_spike.gamepad.Gamepads } {
+    provide { std.sys.Host, ui.WindowHost, gamelord_player.Retro, AudioOut, ui.ImageEffectHost, ui.HdrHost, gamelord_player.gamepad.Gamepads } {
         let args = std.os.args()
         if args.len() < 2 {
-            std.sys.Stdio.eprintln("usage: play CORE ROM [--shader pixel|crt-geom] [--stop-after N] [--skip N] [--states DIR] [--show-controls speed|shader|settings|bars] [--show-power on|off MS]")
+            std.sys.Stdio.eprintln("usage: gamelord-player CORE ROM [--shader pixel|crt-geom] [--stop-after N] [--skip N] [--states DIR] [--show-controls speed|shader|settings|bars] [--show-power on|off MS]")
             return 2
         }
         // Not `--frames`: the Linux window host reads that flag from the process arguments itself.
@@ -176,50 +176,50 @@ pub fn main() -> u8 {
         // Frames to emulate before the window opens, to get past boot screens.
         let skip = std.num.parse_u64(option(args, "--skip") ?? "0") ?? 0
         let shader_name = option(args, "--shader") ?? "pixel"
-        let .Some(shader) = blood_spike.shaders.Preset.parse(shader_name) else {
+        let .Some(shader) = gamelord_player.shaders.Preset.parse(shader_name) else {
             std.sys.Stdio.eprintln("error: unknown shader $shader_name")
             return 2
         }
         try {
-            blood_spike.start(blood_spike.Launch { core_path: args[0].clone(), rom_path: args[1].clone() })?
+            gamelord_player.start(gamelord_player.Launch { core_path: args[0].clone(), rom_path: args[1].clone() })?
         } catch {
-            blood_spike.CoreError { message } => {
+            gamelord_player.CoreError { message } => {
                 std.sys.Stdio.eprintln("error: $message")
                 return 1
             }
         }
-        defer blood_spike.Retro.close()
-        let title = blood_spike.states.stem(args[1])
+        defer gamelord_player.Retro.close()
+        let title = gamelord_player.states.stem(args[1])
         let name: Vec<u8> = Vec.filled(128, 0)
-        let name_length = blood_spike.Retro.name(mut name).to_u64()
+        let name_length = gamelord_player.Retro.name(mut name).to_u64()
         let core = std.text.from_utf8_slice(name.view_of()[0..name_length]) ?? ""
         let states = option(args, "--states") ?? "${std.sys.Env.var("HOME") ?? "."}/.local/state/gamelord-blood/$title"
 
-        let frame_ns = (1000000000.0 / blood_spike.Retro.fps()).to_u64()
+        let frame_ns = (1000000000.0 / gamelord_player.Retro.fps()).to_u64()
         let pixels: Vec<u8> = Vec.filled(1024 * 1024 * 4, 0)
         let samples: Vec<i16> = Vec.filled(4096, 0)
 
-        for _ in 0..skip { blood_spike.Retro.run() }
-        while blood_spike.Retro.audio_drain(mut samples).to_u64() > 0 {}
+        for _ in 0..skip { gamelord_player.Retro.run() }
+        while gamelord_player.Retro.audio_drain(mut samples).to_u64() > 0 {}
 
-        let sample_rate = blood_spike.Retro.sample_rate()
-        let mixer = blood_spike.sfx.Mixer { rate: sample_rate.to_f32() }
+        let sample_rate = gamelord_player.Retro.sample_rate()
+        let mixer = gamelord_player.sfx.Mixer { rate: sample_rate.to_f32() }
         // Silence to play for one emulated frame, whose length isn't a whole number of samples.
-        let quiet_per_frame = sample_rate / blood_spike.Retro.fps()
+        let quiet_per_frame = sample_rate / gamelord_player.Retro.fps()
         let quiet_due: f64 = 0.0
         let audio_error = AudioOut.open(sample_rate.to_u32(), AUDIO_LATENCY_US)
         if audio_error != 0 { std.sys.Stdio.eprintln("warning: no sound, ALSA error $audio_error") }
         defer AudioOut.close()
-        if blood_spike.gamepad.Gamepads.open() != 0 {
+        if gamelord_player.gamepad.Gamepads.open() != 0 {
             std.sys.Stdio.eprintln("warning: gamepads are unavailable")
         }
-        defer blood_spike.gamepad.Gamepads.close()
+        defer gamelord_player.gamepad.Gamepads.close()
         let min_delay: u32 = std.u32.MAX
         let max_delay: u32 = 0
 
         let runner = ui.app.Runner.open<ui.app.Main, Msg>()
         defer runner.close()
-        let controls = blood_spike.overlay.Controls { shader }
+        let controls = gamelord_player.overlay.Controls { shader }
         // Holds the controls open, to look at them without a pointer.
         if option(args, "--show-controls") is .Some(what) {
             controls.visible = true
@@ -228,9 +228,9 @@ pub fn main() -> u8 {
             controls.hide_at_ns = std.u64.MAX
             controls.menu = match what { "speed" => .Speed, "shader" => .Shader, "settings" => .Settings, _ => .Closed }
         }
-        let power = blood_spike.power.Power { display: blood_spike.power.Display.from_rom(args[1]) }
+        let power = gamelord_player.power.Power { display: gamelord_player.power.Display.from_rom(args[1]) }
         // Where to start the screen's animation from, to look at one moment of it.
-        let power_phase: blood_spike.power.Phase = .Starting
+        let power_phase: gamelord_player.power.Phase = .Starting
         let power_ms: u64 = 0
         for i in 2..args.len() {
             if args[i] == "--show-power" && i + 2 < args.len() {
@@ -239,13 +239,13 @@ pub fn main() -> u8 {
             }
         }
         if power_phase == .Starting { controls.sound = .Some(.PowerOn) }
-        let state = State { aspect: blood_spike.Retro.aspect().to_f32(), controls, power }
+        let state = State { aspect: gamelord_player.Retro.aspect().to_f32(), controls, power }
         // The shader the picture is drawn with, and the HDR peak it was made for.
-        let applied: Option<(blood_spike.shaders.Preset, f32)> = .None
+        let applied: Option<(gamelord_player.shaders.Preset, f32)> = .None
         let hdr_peak: f32 = 1.0
         let fps_from_ns: u64 = 0
         let fps_frames: u64 = 0
-        let power_applied: blood_spike.power.Phase = .On
+        let power_applied: gamelord_player.power.Phase = .On
         let frames: u64 = 0
         let late: u64 = 0
         let worst_late_ns: u64 = 0
@@ -257,7 +257,7 @@ pub fn main() -> u8 {
         while runner.next(
             mut state,
             { s, mut shell =>
-                shell.window(ui.app.MAIN, "GameLord (Blood spike)", WINDOW_HEIGHT * s.aspect, WINDOW_HEIGHT)
+                shell.window(ui.app.MAIN, "GameLord", WINDOW_HEIGHT * s.aspect, WINDOW_HEIGHT)
                 shell.on_close(Msg.Control { act: .Close })
                 shell.on_change { info => Msg.Window { focused: info.focused } }
                 shell.at("frame", s.next_frame_ns, Msg.Tick)
@@ -285,30 +285,30 @@ pub fn main() -> u8 {
             // Controllers report whether or not the window is in front; only play when it is.
             let window = runner.window(ui.app.MAIN)
             let focused = if window is .Some(info) { info.focused } else { false }
-            blood_spike.gamepad.Gamepads.poll()
-            for port in 0..blood_spike.gamepad.PORTS {
-                let pad = if focused { blood_spike.gamepad.Gamepads.state(port) } else { 0 }
-                blood_spike.Retro.input_set(port, if port == 0 { pad | state.pad } else { pad })
+            gamelord_player.gamepad.Gamepads.poll()
+            for port in 0..gamelord_player.gamepad.PORTS {
+                let pad = if focused { gamelord_player.gamepad.Gamepads.state(port) } else { 0 }
+                gamelord_player.Retro.input_set(port, if port == 0 { pad | state.pad } else { pad })
             }
             // Sampled here because a message for every pointer move would draw, and wait for the
             // display, between emulated frames.
             let closing = state.power.phase == .Stopping || state.power.phase == .Off
             if !closing { state.controls.track_pointer(runner.pointer(ui.app.MAIN), if window is .Some(info) { info.h } else { 0.0 }, now) }
-            state.controls.controllers = blood_spike.gamepad.Gamepads.count()
+            state.controls.controllers = gamelord_player.gamepad.Gamepads.count()
             let cursor: ui.PointerCursor = if state.controls.visible { .Default } else { .Hidden }
             let _ = runner.with_window(ui.app.MAIN) { mut window => let _ = window.set_cursor(cursor) }
             let slot = state.controls.slot
             match state.controls.request {
                 .None => {}
-                .Reset => blood_spike.Retro.reset()
-                .Save => state.controls.notify(blood_spike.states.save(states, slot), now)
-                .Load => state.controls.notify(blood_spike.states.load(states, slot), now)
-                .Screenshot => state.controls.notify(blood_spike.states.screenshot(states), now)
+                .Reset => gamelord_player.Retro.reset()
+                .Save => state.controls.notify(gamelord_player.states.save(states, slot), now)
+                .Load => state.controls.notify(gamelord_player.states.load(states, slot), now)
+                .Screenshot => state.controls.notify(gamelord_player.states.screenshot(states), now)
                 .Hdr => {}
             }
             // The display can change mode, and the window can move to another one, at any time.
             let _ = runner.with_window(ui.app.MAIN) { mut window =>
-                let peak = if state.controls.hdr { blood_spike.shaders.hdr_peak(window.hdr_headroom()) } else { 1.0 }
+                let peak = if state.controls.hdr { gamelord_player.shaders.hdr_peak(window.hdr_headroom()) } else { 1.0 }
                 if peak != hdr_peak {
                     hdr_peak = peak
                     if (peak > 1.0) != state.controls.hdr_active { state.controls.hdr_active = window.set_hdr(peak > 1.0) }
@@ -342,9 +342,9 @@ pub fn main() -> u8 {
             }
             runner.invalidate(ui.app.MAIN)
             let speed = if state.controls.paused || closing { 0 } else { state.controls.speed }
-            for _ in 0..speed { blood_spike.Retro.run() }
+            for _ in 0..speed { gamelord_player.Retro.run() }
             loop {
-                let drained = blood_spike.Retro.audio_drain(mut samples).to_u64()
+                let drained = gamelord_player.Retro.audio_drain(mut samples).to_u64()
                 // The game's sound only makes sense at normal speed, as in the Electron app.
                 if speed == 1 {
                     scale(mut samples, drained, state.controls.gain())
@@ -367,9 +367,9 @@ pub fn main() -> u8 {
             if delay > max_delay { max_delay = delay }
             if speed == 0 { continue }
 
-            let width = blood_spike.Retro.frame_width().to_u64()
-            let height = blood_spike.Retro.frame_height().to_u64()
-            if blood_spike.Retro.frame_copy(mut pixels).to_u64() > 0 {
+            let width = gamelord_player.Retro.frame_width().to_u64()
+            let height = gamelord_player.Retro.frame_height().to_u64()
+            if gamelord_player.Retro.frame_copy(mut pixels).to_u64() > 0 {
                 // `upload_external` is a stub on Linux in Blood 0.0.26, so replace a regular image.
                 let upload_started = std.perf.now_ns()
                 let _ = runner.with_window(ui.app.MAIN) { mut window =>

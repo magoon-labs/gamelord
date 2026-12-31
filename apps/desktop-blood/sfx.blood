@@ -1,6 +1,6 @@
 /// The interface sounds, synthesised with the formulas of the Electron app's `sounds.ts`, and mixed
 /// into whatever the game plays.
-namespace blood_spike.sfx
+namespace gamelord_player.sfx
 
 @derive(Copy, Eq, Show)
 pub enum Sound { Click, ToggleOn, ToggleOff, Save, Load, Pause, Resume, PowerOn, PowerOff, MenuOpen, MenuClose, FastForward, Screenshot }

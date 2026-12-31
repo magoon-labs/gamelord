@@ -1,6 +1,6 @@
 /// The screen coming on when a game starts and going off when it closes, in the style of the
 /// system's own display. Ported from the Electron app's `components/animations`.
-namespace blood_spike.power
+namespace gamelord_player.power
 
 /// The kind of screen a system was played on.
 @derive(Copy, Eq, Show)

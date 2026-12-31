@@ -1,4 +1,4 @@
-/* Audio playback for the Blood spike: a non-blocking ALSA stream (served by PipeWire on most
+/* Audio playback for the Blood player: a non-blocking ALSA stream (served by PipeWire on most
  * desktops). Blood's `audio` package is DSP only, so device output needs this binding. */
 #include <alsa/asoundlib.h>
 #include <stddef.h>
