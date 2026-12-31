@@ -38,10 +38,14 @@ export const PowerOnAnimation: React.FC<PowerOnAnimationProps> = ({
     );
   }
 
-  const LCDAnimation = displayType === "lcd-handheld" ? LCDHandheldAnimation : LCDPortableAnimation;
+  // Shorter than their defaults: the art flight has already used part of the time.
+  const [LCDAnimation, duration] =
+    displayType === "lcd-handheld"
+      ? ([LCDHandheldAnimation, 480] as const)
+      : ([LCDPortableAnimation, 300] as const);
   return (
     <>
-      {started && <LCDAnimation direction="on" onComplete={onComplete} />}
+      {started && <LCDAnimation direction="on" duration={duration} onComplete={onComplete} />}
       <LaunchPowerOn {...cover} started={started} variant="crossfade" />
     </>
   );
