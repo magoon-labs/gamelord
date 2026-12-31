@@ -881,7 +881,11 @@ export class IPCHandlers {
         const success = await this.artworkService.syncGame(gameId);
         return { success };
       } catch (error) {
-        return { success: false, error: errorMessage(error) };
+        return {
+          success: false,
+          error: errorMessage(error),
+          errorCode: error instanceof ScreenScraperError ? error.errorCode : undefined,
+        };
       }
     });
 
@@ -921,7 +925,10 @@ export class IPCHandlers {
     });
 
     ipcMain.handle("artwork:getCredentials", () => {
-      return { hasCredentials: this.artworkService.hasCredentials() };
+      return {
+        canSync: this.artworkService.canSync(),
+        hasCredentials: this.artworkService.hasCredentials(),
+      };
     });
 
     ipcMain.handle(

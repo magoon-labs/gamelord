@@ -80,6 +80,11 @@ export function presentSyncError(
   }
 }
 
+/** A sync result to show, with the banner style to use. */
+export type ArtworkSyncOutcome = ArtworkSyncErrorPresentation & {
+  variant: "error" | "success" | "warning";
+};
+
 /** What the library window counted during a sync, plus why it stopped early (if it did). */
 export interface ArtworkSyncResults {
   errors: number;
@@ -97,9 +102,7 @@ export function presentSyncSummary({
   lastError,
   notFound,
   stoppedBy,
-}: ArtworkSyncResults):
-  | (ArtworkSyncErrorPresentation & { variant: "error" | "success" | "warning" })
-  | null {
+}: ArtworkSyncResults): ArtworkSyncOutcome | null {
   if (stoppedBy) {
     return { ...presentSyncError(stoppedBy, lastError ?? stoppedBy), variant: "error" };
   }
@@ -125,4 +128,26 @@ export function presentSyncSummary({
     };
   }
   return null;
+}
+
+/** Describe the result of downloading artwork for a single game. */
+export function presentGameSync(
+  title: string,
+  result: { error?: string; errorCode?: string; success: boolean },
+): ArtworkSyncOutcome {
+  if (result.success) {
+    return {
+      kind: "banner",
+      message: `Downloaded artwork for ${title}.`,
+      variant: "success",
+    };
+  }
+  if (result.error !== undefined) {
+    return { ...presentSyncError(result.errorCode, result.error), variant: "error" };
+  }
+  return {
+    kind: "banner",
+    message: `ScreenScraper has no artwork for ${title}.`,
+    variant: "warning",
+  };
 }

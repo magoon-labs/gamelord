@@ -321,6 +321,11 @@ export class ArtworkService extends EventEmitter {
     return !!(this.config.screenscraper?.userId && this.config.screenscraper?.userPassword);
   }
 
+  /** Whether this build has the developer credentials that every ScreenScraper request needs. */
+  canSync(): boolean {
+    return !!(process.env.SCREENSCRAPER_DEV_ID && process.env.SCREENSCRAPER_DEV_PASSWORD);
+  }
+
   /** Remove stored credentials. */
   async clearCredentials(): Promise<void> {
     delete this.config.screenscraper;

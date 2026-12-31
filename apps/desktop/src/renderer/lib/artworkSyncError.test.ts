@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   isBlockingSyncError,
   presentBlockingSyncError,
+  presentGameSync,
   presentSyncError,
   presentSyncSummary,
 } from "./artworkSyncError";
@@ -119,6 +120,30 @@ describe("presentSyncSummary", () => {
       message: "Downloaded artwork for 2 games. 1 not found.",
       variant: "success",
     });
+  });
+});
+
+describe("presentGameSync", () => {
+  it("reports a download", () => {
+    expect(presentGameSync("Tetris", { success: true })).toEqual({
+      kind: "banner",
+      message: "Downloaded artwork for Tetris.",
+      variant: "success",
+    });
+  });
+
+  it("reports a game ScreenScraper has no artwork for", () => {
+    expect(presentGameSync("Tetris", { success: false })).toEqual({
+      kind: "banner",
+      message: "ScreenScraper has no artwork for Tetris.",
+      variant: "warning",
+    });
+  });
+
+  it("reports a failure with its reason", () => {
+    expect(
+      presentGameSync("Tetris", { error: "boom", errorCode: "timeout", success: false }),
+    ).toEqual({ ...presentSyncError("timeout", "boom"), variant: "error" });
   });
 });
 

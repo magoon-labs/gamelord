@@ -4,7 +4,6 @@ import {
   DialogContent,
   DialogTitle,
   Button,
-  Input,
   Select,
   SelectContent,
   SelectItem,
@@ -14,6 +13,8 @@ import {
   SHADER_LABELS,
   SHADER_PRESETS,
   ControllerConfig,
+  ScreenScraperSettings,
+  type ScreenScraperSettingsProps,
   detectHdrCapabilities,
 } from "@gamelord/ui";
 import {
@@ -27,13 +28,12 @@ import {
   Volume2,
   VolumeX,
   Plus,
-  Trash2,
   ExternalLink,
-  Check,
   FolderSearch,
   Joystick,
   RefreshCw,
 } from "lucide-react";
+import { useScreenScraperAccount } from "../../hooks/useScreenScraperAccount";
 import { useSfx } from "../../hooks/useSfx";
 import { useControllerConfig } from "../../hooks/useControllerConfig";
 import type { GamelordAPI } from "../../types/global";
@@ -441,12 +441,9 @@ const LibraryTab: React.FC = () => {
 
   const [romsBasePath, setRomsBasePath] = useState<string>("");
   const [systems, setSystems] = useState<Array<GameSystem>>([]);
-  const [hasCredentials, setHasCredentials] = useState(false);
-  const [credentialUserId, setCredentialUserId] = useState("");
-  const [credentialPassword, setCredentialPassword] = useState("");
-  const [credentialError, setCredentialError] = useState("");
-  const [credentialSaving, setCredentialSaving] = useState(false);
-  const [credentialSuccess, setCredentialSuccess] = useState(false);
+  const [artworkStatus, setArtworkStatus] = useState<ScreenScraperSettingsProps["status"] | null>(
+    null,
+  );
 
   useEffect(() => {
     const load = async () => {
@@ -456,7 +453,9 @@ const LibraryTab: React.FC = () => {
       ]);
       setRomsBasePath(config.romsBasePath ?? "");
       setSystems(config.systems ?? []);
-      setHasCredentials(creds.hasCredentials);
+      setArtworkStatus(
+        creds.canSync ? (creds.hasCredentials ? "connected" : "disconnected") : "unavailable",
+      );
     };
     load();
   }, [api]);
@@ -480,42 +479,17 @@ const LibraryTab: React.FC = () => {
     }
   };
 
-  const handleSaveCredentials = async () => {
-    if (!credentialUserId.trim() || !credentialPassword.trim()) {
-      setCredentialError("Both User ID and Password are required");
-      return;
-    }
-    setCredentialSaving(true);
-    setCredentialError("");
-    setCredentialSuccess(false);
-    try {
-      const result = await api.artwork.setCredentials(
-        credentialUserId.trim(),
-        credentialPassword.trim(),
-      );
-      if (result.success) {
-        setHasCredentials(true);
-        setCredentialSuccess(true);
-        setCredentialUserId("");
-        setCredentialPassword("");
-        playSfx("syncComplete");
-        setTimeout(() => setCredentialSuccess(false), 3000);
-      } else {
-        setCredentialError(result.error ?? "Validation failed");
-        playSfx("error");
-      }
-    } catch {
-      setCredentialError("Failed to save credentials");
-      playSfx("error");
-    } finally {
-      setCredentialSaving(false);
-    }
-  };
+  const account = useScreenScraperAccount({
+    artwork: api.artwork,
+    onConnected: () => {
+      setArtworkStatus("connected");
+      playSfx("syncComplete");
+    },
+  });
 
-  const handleClearCredentials = async () => {
+  const handleDisconnect = async () => {
     await api.artwork.clearCredentials();
-    setHasCredentials(false);
-    setCredentialSuccess(false);
+    setArtworkStatus("disconnected");
     playSfx("confirm");
   };
 
@@ -572,65 +546,15 @@ const LibraryTab: React.FC = () => {
 
       <div>
         <SectionHeading>ScreenScraper</SectionHeading>
-        <p className="text-xs text-muted-foreground mb-3">
-          Credentials for downloading cover art and metadata. Free account at screenscraper.fr.
-        </p>
-        {hasCredentials ? (
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-sm">
-              <Check className="h-4 w-4 text-green-500" />
-              <span className="text-muted-foreground">Credentials saved</span>
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleClearCredentials}
-              className="h-8 text-xs gap-1.5"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              Clear
-            </Button>
-          </div>
-        ) : (
-          <div className="space-y-2">
-            <Input
-              placeholder="User ID"
-              value={credentialUserId}
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-                setCredentialUserId(e.target.value)
-              }
-              className="h-8 text-xs"
-            />
-            <Input
-              type="password"
-              placeholder="Password"
-              value={credentialPassword}
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-                setCredentialPassword(e.target.value)
-              }
-              className="h-8 text-xs"
-              onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
-                if (e.key === "Enter") {
-                  void handleSaveCredentials();
-                }
-              }}
-            />
-            {credentialError && <p className="text-xs text-destructive">{credentialError}</p>}
-            {credentialSuccess && (
-              <p className="text-xs text-green-500 flex items-center gap-1">
-                <Check className="h-3 w-3" />
-                Credentials verified and saved
-              </p>
-            )}
-            <Button
-              size="sm"
-              onClick={() => void handleSaveCredentials()}
-              disabled={credentialSaving}
-              className="h-8 text-xs"
-            >
-              {credentialSaving ? "Validating..." : "Save Credentials"}
-            </Button>
-          </div>
+        {artworkStatus && (
+          <ScreenScraperSettings
+            error={account.error}
+            isConnecting={account.isConnecting}
+            onConnect={(userId, password) => void account.connect(userId, password)}
+            onDisconnect={() => void handleDisconnect()}
+            showDeveloperHelp={process.env.NODE_ENV === "development"}
+            status={artworkStatus}
+          />
         )}
       </div>
     </div>

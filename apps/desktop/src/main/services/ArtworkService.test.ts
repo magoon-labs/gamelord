@@ -189,6 +189,20 @@ describe("ArtworkService", () => {
     });
   });
 
+  describe("canSync", () => {
+    it("is true when the build has developer credentials", () => {
+      expect(new ArtworkService(createMockLibraryService()).canSync()).toBe(true);
+    });
+
+    it.each(["SCREENSCRAPER_DEV_ID", "SCREENSCRAPER_DEV_PASSWORD"])(
+      "is false when %s is missing",
+      (name) => {
+        process.env[name] = "";
+        expect(new ArtworkService(createMockLibraryService()).canSync()).toBe(false);
+      },
+    );
+  });
+
   describe("credential prompt dismissal", () => {
     it("is not dismissed by default", async () => {
       const service = new ArtworkService(createMockLibraryService());

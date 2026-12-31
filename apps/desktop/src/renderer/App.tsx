@@ -17,7 +17,7 @@ import {
   type UpdateProgress,
 } from "@gamelord/ui";
 import { useSfx } from "./hooks/useSfx";
-import { AlertTriangle, Cpu, Heart, ImageDown, Settings, SunMoon, Moon, Sun } from "lucide-react";
+import { AlertTriangle, Cpu, Heart, Settings, SunMoon, Moon, Sun } from "lucide-react";
 import { DevAgentation } from "./components/DevAgentation";
 import { DevBranchBadge } from "./components/DevBranchBadge";
 import { LibraryView } from "./components/LibraryView";
@@ -482,16 +482,6 @@ function App() {
           onClick: () => void handleChangeCore(game),
         },
       );
-
-      if (!game.coverArt) {
-        items.push({
-          label: "Download Artwork",
-          icon: <ImageDown className="h-4 w-4" />,
-          onClick: () => {
-            void api.artwork.syncGame(game.id);
-          },
-        });
-      }
 
       return items;
     },
