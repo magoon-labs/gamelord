@@ -11,7 +11,7 @@ export interface DecodedPng {
 
 /**
  * Minimal PNG decoder for tests. Validates the signature and every chunk
- * CRC, and supports exactly what the thumbnail encoder emits (8-bit RGB,
+ * CRC, and supports exactly what our encoder emits (8-bit RGB,
  * non-interlaced, filter type 0). Throws a descriptive error on anything else
  * so a format change in the encoder fails loudly instead of decoding garbage.
  */

@@ -1,12 +1,15 @@
 /**
- * Save state thumbnail generation: downscale an RGBA video frame and encode
- * it as a PNG using only Node built-ins (zlib deflate + crc32).
+ * Encodes RGBA video frames as PNGs, at full size for screenshots or scaled
+ * down for save state thumbnails, using only Node built-ins (zlib deflate +
+ * crc32).
  *
  * Deflate runs on the libuv threadpool, so the worker's event loop (and the
- * emulation loop it drives) only pays for the downscale, which is bounded by
- * the thumbnail size rather than the source frame size.
+ * emulation loop it drives) only pays for copying the pixels. A thumbnail's
+ * copy is bounded by its size. A screenshot's copy is done in short slices.
  */
 
+import { performance } from "node:perf_hooks";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { promisify } from "node:util";
 import { crc32, deflate } from "node:zlib";
 
@@ -18,8 +21,40 @@ export interface RgbaFrame {
 
 export const THUMBNAIL_MAX_WIDTH = 320;
 
+/**
+ * Longest a screenshot may hold the event loop at a time. The emulation loop
+ * wakes 2 ms before each frame is due, so a delay this short is absorbed.
+ */
+const MAX_SLICE_MS = 1;
+
 const deflateAsync = promisify(deflate);
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+/** Encode `frame` as an 8-bit RGB PNG with the same pixel dimensions. */
+export async function createScreenshotPng(frame: RgbaFrame): Promise<Buffer> {
+  assertValidFrame(frame);
+  const { data, width, height } = frame;
+  const rows = new Uint8Array((width * 3 + 1) * height);
+  let i = 0;
+  let o = 0;
+  let sliceStart = performance.now();
+
+  for (let y = 0; y < height; y++) {
+    o++; // PNG filter byte (0 = none)
+    for (let x = 0; x < width; x++) {
+      rows[o++] = data[i];
+      rows[o++] = data[i + 1];
+      rows[o++] = data[i + 2];
+      i += 4;
+    }
+    if (performance.now() - sliceStart >= MAX_SLICE_MS) {
+      await nextTurn();
+      sliceStart = performance.now();
+    }
+  }
+
+  return encodePng(rows, width, height);
+}
 
 /**
  * Downscale `frame` to at most `maxWidth` pixels wide at the given display
@@ -33,19 +68,22 @@ export async function createThumbnailPng(
   aspectRatio: number,
   maxWidth = THUMBNAIL_MAX_WIDTH,
 ): Promise<Buffer> {
-  const { width, height, data } = frame;
+  assertValidFrame(frame);
+  const { width, height } = frame;
+  const displayRatio = aspectRatio > 0 ? aspectRatio : width / height;
+  const outWidth = Math.min(maxWidth, width);
+  const outHeight = Math.max(1, Math.round(outWidth / displayRatio));
+
+  return encodePng(downscale(frame, outWidth, outHeight), outWidth, outHeight);
+}
+
+function assertValidFrame({ data, width, height }: RgbaFrame): void {
   if (width <= 0 || height <= 0) {
     throw new Error(`Invalid frame dimensions ${width}x${height}`);
   }
   if (data.length < width * height * 4) {
     throw new Error(`Frame buffer too small: ${data.length} bytes for ${width}x${height} RGBA`);
   }
-
-  const displayRatio = aspectRatio > 0 ? aspectRatio : width / height;
-  const outWidth = Math.min(maxWidth, width);
-  const outHeight = Math.max(1, Math.round(outWidth / displayRatio));
-
-  return encodePng(downscale(frame, outWidth, outHeight), outWidth, outHeight);
 }
 
 /**
