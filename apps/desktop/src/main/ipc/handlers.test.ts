@@ -96,9 +96,7 @@ interface MockEmulatorManager {
   stopEmulator: ReturnType<typeof vi.fn>;
   getAvailableEmulators: ReturnType<typeof vi.fn>;
   isEmulatorRunning: ReturnType<typeof vi.fn>;
-  isNativeMode: ReturnType<typeof vi.fn>;
   getCurrentEmulator: ReturnType<typeof vi.fn>;
-  getCurrentEmulatorPid: ReturnType<typeof vi.fn>;
   pause: ReturnType<typeof vi.fn>;
   resume: ReturnType<typeof vi.fn>;
   reset: ReturnType<typeof vi.fn>;
@@ -131,8 +129,6 @@ interface MockLibraryService {
 interface MockGameWindowManager {
   createNativeGameWindow: ReturnType<typeof vi.fn>;
   prepareLaunchFlight: ReturnType<typeof vi.fn>;
-  createGameWindow: ReturnType<typeof vi.fn>;
-  startTrackingRetroArchWindow: ReturnType<typeof vi.fn>;
   on: ReturnType<typeof vi.fn>;
   [key: string]: unknown;
 }
@@ -193,9 +189,7 @@ beforeEach(() => {
       stopEmulator: vi.fn(),
       getAvailableEmulators: vi.fn(),
       isEmulatorRunning: vi.fn(),
-      isNativeMode: vi.fn(() => false),
       getCurrentEmulator: vi.fn(),
-      getCurrentEmulatorPid: vi.fn(),
       pause: vi.fn(),
       resume: vi.fn(),
       reset: vi.fn(),
@@ -254,11 +248,9 @@ beforeEach(() => {
   // Configure GameWindowManager mock constructor
   vi.mocked(GameWindowManager).mockImplementation(function (this: Record<string, unknown>) {
     gameWindowManagerInstance = Object.assign(this, {
-      // Both return the created BrowserWindow, whose id keys play sessions.
+      // Returns the created BrowserWindow, whose id keys play sessions.
       createNativeGameWindow: vi.fn(() => ({ id: 0 })),
-      createGameWindow: vi.fn(() => ({ id: 0 })),
       prepareLaunchFlight: vi.fn(() => null),
-      startTrackingRetroArchWindow: vi.fn(),
     }) as unknown as MockGameWindowManager;
     gameWindowManagerInstance.on = vi.fn(() => gameWindowManagerInstance);
     return gameWindowManagerInstance as unknown as GameWindowManager;
@@ -403,10 +395,9 @@ describe("IPCHandlers", () => {
       romHashes: { crc32: "deadbeef", sha1: "a".repeat(40), md5: "b".repeat(32) },
     };
 
-    it("launches in native mode successfully", async () => {
+    it("launches successfully", async () => {
       libraryServiceInstance.getGames.mockReturnValue([fakeGame]);
       emulatorManagerInstance.launchGame.mockResolvedValue(undefined);
-      emulatorManagerInstance.isNativeMode.mockReturnValue(true);
 
       const nativeCoreMock = {
         hasAutoSave: vi.fn(() => false),
@@ -428,7 +419,6 @@ describe("IPCHandlers", () => {
       expect(emulatorManagerInstance.launchGame).toHaveBeenCalledWith(
         "/roms/smb.nes",
         "nes",
-        undefined,
         undefined,
         "fceumm",
       );
@@ -475,7 +465,6 @@ describe("IPCHandlers", () => {
         vi.mocked(BrowserWindow).getFocusedWindow = vi.fn(() => library);
         libraryServiceInstance.getGames.mockReturnValue([fakeGame]);
         gameWindowManagerInstance.prepareLaunchFlight.mockReturnValue(flight);
-        emulatorManagerInstance.isNativeMode.mockReturnValue(true);
         emulatorManagerInstance.launchGame.mockResolvedValue(undefined);
         emulatorManagerInstance.getCurrentEmulator.mockReturnValue({
           ...Object.fromEntries(
@@ -521,23 +510,6 @@ describe("IPCHandlers", () => {
       });
     });
 
-    it("launches in legacy overlay mode successfully", async () => {
-      libraryServiceInstance.getGames.mockReturnValue([fakeGame]);
-      emulatorManagerInstance.launchGame.mockResolvedValue(undefined);
-      emulatorManagerInstance.isNativeMode.mockReturnValue(false);
-      emulatorManagerInstance.getCurrentEmulatorPid.mockReturnValue(12_345);
-
-      const handler = getHandler("emulator:launch");
-      const result = await handler(fakeEvent, "/roms/smb.nes", "nes", "retroarch");
-
-      expect(gameWindowManagerInstance.createGameWindow).toHaveBeenCalledWith(fakeGame);
-      expect(gameWindowManagerInstance.startTrackingRetroArchWindow).toHaveBeenCalledWith(
-        "game-1",
-        12_345,
-      );
-      expect(result).toEqual({ success: true });
-    });
-
     it("returns error when game is not found in library", async () => {
       libraryServiceInstance.getGames.mockReturnValue([]);
 
@@ -557,20 +529,6 @@ describe("IPCHandlers", () => {
       expect(result).toEqual({ success: false, error: "Core not found" });
     });
 
-    it("does not track RetroArch window when PID is unavailable", async () => {
-      libraryServiceInstance.getGames.mockReturnValue([fakeGame]);
-      emulatorManagerInstance.launchGame.mockResolvedValue(undefined);
-      emulatorManagerInstance.isNativeMode.mockReturnValue(false);
-      emulatorManagerInstance.getCurrentEmulatorPid.mockReturnValue(undefined);
-
-      const handler = getHandler("emulator:launch");
-      const result = await handler(fakeEvent, "/roms/smb.nes", "nes", "retroarch");
-
-      expect(gameWindowManagerInstance.createGameWindow).toHaveBeenCalledWith(fakeGame);
-      expect(gameWindowManagerInstance.startTrackingRetroArchWindow).not.toHaveBeenCalled();
-      expect(result).toEqual({ success: true });
-    });
-
     describe("lastPlayed", () => {
       const nativeCoreMock = (hasAutoSave: boolean) => ({
         hasAutoSave: vi.fn(() => hasAutoSave),
@@ -587,12 +545,11 @@ describe("IPCHandlers", () => {
         libraryServiceInstance.getGames.mockReturnValue([fakeGame]);
         libraryServiceInstance.updateGame.mockResolvedValue(undefined);
         emulatorManagerInstance.launchGame.mockResolvedValue(undefined);
-        emulatorManagerInstance.isNativeMode.mockReturnValue(true);
         emulatorManagerInstance.getCurrentEmulator.mockReturnValue(nativeCoreMock(hasAutoSave));
         gameWindowManagerInstance.createNativeGameWindow.mockReturnValue({});
       };
 
-      it("records lastPlayed after the core initializes in native mode", async () => {
+      it("records lastPlayed after the core initializes", async () => {
         setUpNativeLaunch();
         const before = Date.now();
 
@@ -608,20 +565,6 @@ describe("IPCHandlers", () => {
         expect(workerClientInstance.init.mock.invocationCallOrder[0]).toBeLessThan(
           libraryServiceInstance.updateGame.mock.invocationCallOrder[0],
         );
-      });
-
-      it("records lastPlayed on a successful legacy overlay launch", async () => {
-        libraryServiceInstance.getGames.mockReturnValue([fakeGame]);
-        libraryServiceInstance.updateGame.mockResolvedValue(undefined);
-        emulatorManagerInstance.launchGame.mockResolvedValue(undefined);
-        emulatorManagerInstance.isNativeMode.mockReturnValue(false);
-
-        await getHandler("emulator:launch")(fakeEvent, "/roms/smb.nes", "nes", "retroarch");
-
-        expect(libraryServiceInstance.updateGame).toHaveBeenCalledWith("game-1", {
-          lastPlayed: expect.any(Date),
-          playCount: 1,
-        });
       });
 
       it("notifies renderer windows so the library view updates without a rescan", async () => {
@@ -710,7 +653,6 @@ describe("IPCHandlers", () => {
           },
         );
         emulatorManagerInstance.launchGame.mockResolvedValue(undefined);
-        emulatorManagerInstance.isNativeMode.mockReturnValue(true);
         emulatorManagerInstance.getCurrentEmulator.mockReturnValue({
           hasAutoSave: vi.fn(() => false),
           deleteAutoSave: vi.fn(),
@@ -808,7 +750,6 @@ describe("IPCHandlers", () => {
           },
         );
         emulatorManagerInstance.launchGame.mockResolvedValue(undefined);
-        emulatorManagerInstance.isNativeMode.mockReturnValue(true);
         emulatorManagerInstance.getCurrentEmulator.mockReturnValue(nativeCoreMock());
       };
 
@@ -993,22 +934,6 @@ describe("IPCHandlers", () => {
         ]);
       });
 
-      it("records sessions in legacy overlay mode", async () => {
-        setUpNativeLaunch(fakeGame);
-        emulatorManagerInstance.isNativeMode.mockReturnValue(false);
-        gameWindowManagerInstance.createGameWindow.mockReturnValueOnce({ id: 7 });
-
-        await getHandler("emulator:launch")(fakeEvent, "/roms/smb.nes", "nes", "retroarch");
-        vi.advanceTimersByTime(90_000);
-        closeWindow("game-1", 7);
-
-        await vi.waitFor(() =>
-          expect(libraryServiceInstance.updateGame).toHaveBeenCalledWith("game-1", {
-            playTime: 90,
-          }),
-        );
-      });
-
       it("persists a session still open at quit before the final library flush", async () => {
         setUpNativeLaunch(fakeGame);
         emulatorManagerInstance.prepareForQuit = vi.fn();
@@ -1071,7 +996,7 @@ describe("IPCHandlers", () => {
   // -----------------------------------------------------------------------
   describe("emulator:getAvailable", () => {
     it("delegates to EmulatorManager.getAvailableEmulators", () => {
-      const emulators = [{ id: "retroarch", name: "RetroArch" }];
+      const emulators = [{ id: "libretro-native", name: "LibretroNative" }];
       emulatorManagerInstance.getAvailableEmulators.mockReturnValue(emulators);
 
       const handler = getHandler("emulator:getAvailable");

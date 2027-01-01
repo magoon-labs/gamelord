@@ -196,12 +196,6 @@ export class LibretroNativeCore extends EmulatorCore {
   protected cleanup(): void {
     this._corePath = null;
     this._systemDir = null;
-    this.process = null;
-    this.isRunning = false;
-    this.emit("terminated");
-  }
-
-  isActive(): boolean {
-    return this.isRunning;
+    super.cleanup();
   }
 }
