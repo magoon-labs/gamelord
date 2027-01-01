@@ -860,6 +860,10 @@ export class IPCHandlers {
     this.artworkService.on("syncComplete", (data) =>
       forwardToLibraryWindows("artwork:syncComplete", data),
     );
+    // Metadata filled in by the background backfill
+    this.artworkService.on("gameUpdated", (data) =>
+      forwardToLibraryWindows("library:gameUpdated", data),
+    );
 
     ipcMain.handle("artwork:syncGame", async (_event, gameId: string) => {
       try {

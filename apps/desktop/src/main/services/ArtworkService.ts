@@ -27,6 +27,11 @@ import {
 } from "../../types/artwork";
 import { readImageDimensions } from "../utils/readImageDimensions";
 import { Game, getRegionalSystemName } from "../../types/library";
+import {
+  METADATA_FIELDS_VERSION,
+  missingFieldUpdates,
+  needsMetadataBackfill,
+} from "./metadataBackfill";
 
 /**
  * Maximum width for downloaded artwork images (in pixels).
@@ -52,6 +57,27 @@ export const MAX_CONCURRENT_DOWNLOADS = 2;
 /** Backoff delay after a rate limit (429) response. */
 const RATE_LIMIT_BACKOFF_MS = 10_000;
 
+/**
+ * Most games the metadata backfill looks up per launch. ScreenScraper allows
+ * registered users about 20,000 requests a day, so this leaves about 99% of them
+ * for syncs the user starts, even after several launches. At one request per
+ * RATE_LIMIT_DELAY_MS it takes under four minutes, and a library of 1,000 games
+ * is done after five launches.
+ */
+export const MAX_BACKFILL_LOOKUPS_PER_LAUNCH = 200;
+
+/** Lookups in a row that may fail before the metadata backfill gives up until the next launch. */
+export const MAX_BACKFILL_FAILURES_IN_A_ROW = 3;
+
+/** How many backfilled games to collect before writing the library to disk. */
+const BACKFILL_FLUSH_INTERVAL = 10;
+
+/**
+ * Statuses that mean a ScreenScraper limit was reached: 429 (too many requests
+ * per minute), 430 (daily limit) and 431 (daily limit of unrecognized ROMs).
+ */
+const LIMIT_STATUS_CODES = new Set([429, 430, 431]);
+
 /** Timeout for image downloads in milliseconds (30 seconds). */
 const DOWNLOAD_TIMEOUT_MS = 30_000;
 
@@ -60,7 +86,8 @@ const DOWNLOAD_TIMEOUT_MS = 30_000;
  * hash ROMs → query ScreenScraper → download images → update library.
  *
  * Extends EventEmitter to report progress to the renderer via IPC forwarding.
- * Emits: 'progress' (ArtworkProgress), 'syncComplete' (ArtworkSyncStatus)
+ * Emits: 'progress' (ArtworkProgress), 'syncComplete' (ArtworkSyncStatus),
+ * 'gameUpdated' ({ gameId, updates }) when the metadata backfill fills in a game
  */
 export class ArtworkService extends EventEmitter {
   private libraryService: LibraryService;
@@ -69,7 +96,10 @@ export class ArtworkService extends EventEmitter {
   private config: ArtworkConfig = {};
   private cancelled = false;
   private syncing = false;
+  /** Single-game syncs in progress. These don't set `syncing`. */
+  private singleSyncs = 0;
   private gameplayActive = false;
+  /** When the latest API request was sent, or is due to be sent. */
   private lastRequestTime = 0;
   private configLoaded: Promise<void>;
   /** Game IDs queued while a sync batch was already running. Drained after each batch. */
@@ -85,8 +115,10 @@ export class ArtworkService extends EventEmitter {
 
     // Backfill aspect ratios for games that have cover art but no stored ratio
     void this.backfillAspectRatios();
-    // Backfill ROM regions for games synced before region tracking was added
-    void this.backfillRomRegions();
+    // Fill in metadata that previously synced games are missing
+    this.backfillMetadata().catch((error: unknown) => {
+      artworkLog.error("Metadata backfill failed:", error);
+    });
   }
 
   /**
@@ -134,87 +166,129 @@ export class ArtworkService extends EventEmitter {
   }
 
   /**
-   * Reconcile metadata for previously-synced games that are missing fields
-   * added after their original sync (e.g. serial, romRegions).
+   * Fill in metadata that previously synced games are missing, such as fields
+   * added after their sync. Looks games up by hash, never downloads artwork, and
+   * never replaces a value the game already has.
    *
-   * Queries ScreenScraper by hash (no artwork download) and patches only
-   * the missing fields. Scoped to disc-based systems (PSX, Saturn) for
-   * serial, since that's the only field currently needing reconciliation.
-   *
-   * Requires credentials — silently skips if unconfigured.
+   * Runs in the background at startup, for at most MAX_BACKFILL_LOOKUPS_PER_LAUNCH
+   * games. Waits while a sync or a game is running. Stops at a ScreenScraper limit
+   * or an outage; games that weren't answered are tried again on a later launch.
    */
-  private async backfillRomRegions(): Promise<void> {
+  private async backfillMetadata(): Promise<void> {
     // Wait for both config and library to load before checking games
     await this.configLoaded;
     await this.libraryService.whenReady();
 
-    if (!this.hasCredentials()) {
-      return;
-    }
-
-    const games = this.libraryService.getGames();
-    const needsBackfill = games.filter((g) => g.metadata && this.hasMissingMetadata(g));
-
-    if (needsBackfill.length === 0) {
-      return;
-    }
-
-    artworkLog.info(`Reconciling metadata for ${needsBackfill.length} game(s)`);
-
-    let client: ScreenScraperClient;
     try {
-      client = this.createClient();
+      this.createClient();
     } catch {
-      return; // Dev credentials missing — skip silently
+      return; // No credentials — skip silently
     }
 
-    for (const game of needsBackfill) {
-      // Don't conflict with a user-initiated sync
-      if (this.syncing) {
-        artworkLog.info("ROM region backfill paused — artwork sync in progress");
-        return;
+    const candidates = this.libraryService.getGames().filter(needsMetadataBackfill);
+    if (candidates.length === 0) {
+      return;
+    }
+
+    const batch = candidates.slice(0, MAX_BACKFILL_LOOKUPS_PER_LAUNCH);
+    artworkLog.info(
+      `Checking ${batch.length} of ${candidates.length} game(s) with missing metadata`,
+    );
+
+    let unsaved = 0;
+    let failuresInARow = 0;
+
+    for (const { id } of batch) {
+      // A sync or a game can start while this waits for its turn to send a request
+      do {
+        await this.waitUntilIdle();
+        await this.waitForRateLimit();
+      } while (this.isBusy());
+
+      // Removed, or filled in by a sync, since the batch was chosen
+      const game = this.libraryService.getGame(id);
+      if (!game || !needsMetadataBackfill(game)) {
+        continue;
       }
 
       try {
-        await this.waitForRateLimit();
-        const gameInfo = await client.fetchByHash(game.romHashes.md5, game.systemId);
-
-        if (gameInfo && (gameInfo.romRegions?.length || gameInfo.gameId || gameInfo.romSerial)) {
-          const effectiveRegion = gameInfo.romRegions?.[0];
-          const regionalName = getRegionalSystemName(game.systemId, effectiveRegion ?? "");
-          const updates: Partial<Game> = {
-            ...(gameInfo.romRegions?.length ? { romRegions: gameInfo.romRegions } : {}),
-            ...(regionalName ? { system: regionalName } : {}),
-            ...(gameInfo.romSerial ? { serial: gameInfo.romSerial } : {}),
-          };
-
-          // Backfill disc grouping if not already set by .m3u
-          if (!game.m3uPath && gameInfo.gameId && !game.discGroup) {
-            updates.discGroup = `ss:${gameInfo.gameId}:${game.systemId}`;
-            if (gameInfo.discNumber !== undefined) {
-              updates.discNumber = gameInfo.discNumber;
-            }
-          }
-
-          await this.libraryService.updateGame(game.id, updates);
-        }
+        // Created per lookup so that changed or removed credentials take effect
+        const gameInfo = await this.createClient().fetchByHash(game.romHashes.md5, game.systemId);
+        failuresInARow = 0;
+        this.applyBackfill(id, gameInfo);
+        unsaved++;
       } catch (error) {
-        if (error instanceof ScreenScraperError) {
-          if (error.errorCode === "auth-failed") {
-            artworkLog.error("ROM region backfill stopped — invalid credentials");
-            return;
-          }
-          if (error.errorCode === "rate-limited") {
-            artworkLog.warn("ROM region backfill rate-limited — stopping for now");
-            return;
-          }
-          // Timeout/network errors: skip this game, try next
-          artworkLog.warn(`ROM region backfill failed for "${game.title}": ${error.message}`);
+        const message = error instanceof Error ? error.message : String(error);
+        if (this.isBackfillBlocked(error)) {
+          artworkLog.warn(`Metadata backfill stopped until the next launch: ${message}`);
+          break;
         }
+        artworkLog.warn(`Metadata backfill failed for "${game.title}": ${message}`);
+        // An unreadable answer is about this game, not about ScreenScraper being down
+        if (!(error instanceof ScreenScraperError && error.errorCode === "parse-error")) {
+          failuresInARow++;
+        }
+        if (failuresInARow >= MAX_BACKFILL_FAILURES_IN_A_ROW) {
+          artworkLog.warn("Metadata backfill stopped until the next launch: too many failures");
+          break;
+        }
+      }
+
+      if (unsaved >= BACKFILL_FLUSH_INTERVAL && !this.gameplayActive) {
+        unsaved = 0;
+        await this.libraryService.flushSave();
       }
     }
 
-    artworkLog.info("ROM region backfill complete");
+    // Don't write the library to disk while a game is running
+    await this.waitUntilIdle();
+    await this.libraryService.flushSave();
+    artworkLog.info("Metadata backfill finished");
+  }
+
+  /** Save what a lookup found, or only that it was answered if it found nothing new. */
+  private applyBackfill(gameId: string, gameInfo: ScreenScraperGameInfo | null): void {
+    // Re-read the game: a sync may have updated it while the lookup was in flight
+    const game = this.libraryService.getGame(gameId);
+    if (!game) {
+      return;
+    }
+    const updates = gameInfo ? missingFieldUpdates(game, gameInfo) : {};
+    this.libraryService.updateGameBatched(gameId, {
+      ...updates,
+      metadataCheckedVersion: METADATA_FIELDS_VERSION,
+    });
+    if (Object.keys(updates).length > 0) {
+      this.emit("gameUpdated", { gameId, updates });
+    }
+  }
+
+  /** Whether an error means every further lookup would fail too. */
+  private isBackfillBlocked(error: unknown): boolean {
+    return (
+      error instanceof ScreenScraperError &&
+      (error.errorCode === "auth-failed" ||
+        error.errorCode === "config-error" ||
+        LIMIT_STATUS_CODES.has(error.statusCode))
+    );
+  }
+
+  /** Whether the metadata backfill should give way to a sync or a running game. */
+  private isBusy(): boolean {
+    return this.syncing || this.singleSyncs > 0 || this.gameplayActive;
+  }
+
+  private async waitUntilIdle(): Promise<void> {
+    while (this.isBusy()) {
+      await new Promise<void>((resolve) => this.once("idle", resolve));
+    }
+  }
+
+  /** Wake the metadata backfill if nothing it gives way to is still running. */
+  private notifyIfIdle(): void {
+    if (!this.isBusy()) {
+      this.emit("idle");
+    }
   }
 
   /** Returns the artwork directory path, creating it if needed. */
@@ -270,29 +344,6 @@ export class ArtworkService extends EventEmitter {
     await this.saveConfig();
   }
 
-  /**
-   * Check whether a synced game is missing any metadata fields that
-   * ScreenScraper could provide. Used to decide which games need
-   * reconciliation on startup.
-   */
-  /**
-   * Check whether a previously-synced game is missing metadata fields that
-   * ScreenScraper could provide. Only returns true for games that have been
-   * successfully synced before (have cover art or populated metadata) but
-   * are missing fields added after the original sync.
-   */
-  private hasMissingMetadata(game: Game): boolean {
-    // Only reconcile games that were successfully synced (have cover art)
-    // and are disc-based systems that benefit from serial metadata.
-    if (!game.coverArt) {
-      return false;
-    }
-    if (!game.serial && (game.systemId === "psx" || game.systemId === "saturn")) {
-      return true;
-    }
-    return false;
-  }
-
   /** Check whether user credentials are configured. */
   hasCredentials(): boolean {
     return !!(this.config.screenscraper?.userId && this.config.screenscraper?.userPassword);
@@ -330,11 +381,17 @@ export class ArtworkService extends EventEmitter {
       return true;
     }
 
-    const gameInfo = await this.queryGame(game);
-    if (!gameInfo) {
-      return false;
+    this.singleSyncs++;
+    try {
+      const gameInfo = await this.queryGame(game);
+      if (!gameInfo) {
+        return false;
+      }
+      return await this.applyGameInfo(game, gameInfo);
+    } finally {
+      this.singleSyncs--;
+      this.notifyIfIdle();
     }
-    return this.applyGameInfo(game, gameInfo);
   }
 
   /**
@@ -474,6 +531,11 @@ export class ArtworkService extends EventEmitter {
       ...(gameInfo.romRegions ? { romRegions: gameInfo.romRegions } : {}),
       ...(gameInfo.romSerial ? { serial: gameInfo.romSerial } : {}),
       ...discUpdates,
+      // Only a match by hash carries ROM details. After a match by name, leave the
+      // game to the backfill, which asks for its region and serial once.
+      ...(gameInfo.romRegions || gameInfo.romSerial
+        ? { metadataCheckedVersion: METADATA_FIELDS_VERSION }
+        : {}),
       metadata: {
         developer: gameInfo.developer,
         publisher: gameInfo.publisher,
@@ -564,6 +626,7 @@ export class ArtworkService extends EventEmitter {
       // Gameplay ended — flush any deferred writes immediately
       void this.libraryService.flushSave();
     }
+    this.notifyIfIdle();
   }
 
   /** Returns whether gameplay is currently active. */
@@ -830,7 +893,6 @@ export class ArtworkService extends EventEmitter {
     }
 
     this.syncing = false;
-    this.gameplayActive = false;
     const status: ArtworkSyncStatus = {
       inProgress: false,
       processed,
@@ -840,16 +902,21 @@ export class ArtworkService extends EventEmitter {
       errors,
     };
     this.emit("syncComplete", status);
+    this.notifyIfIdle();
     return status;
   }
 
-  /** Enforce rate limiting by waiting if needed since the last API request. */
+  /**
+   * Wait for the next free request slot. The slot is taken before waiting, so a
+   * sync and the metadata backfill waiting at the same time get separate ones.
+   */
   private async waitForRateLimit(): Promise<void> {
-    const elapsed = Date.now() - this.lastRequestTime;
-    if (elapsed < RATE_LIMIT_DELAY_MS) {
-      await this.sleep(RATE_LIMIT_DELAY_MS - elapsed);
+    const now = Date.now();
+    const slot = Math.max(now, this.lastRequestTime + RATE_LIMIT_DELAY_MS);
+    this.lastRequestTime = slot;
+    if (slot > now) {
+      await this.sleep(slot - now);
     }
-    this.lastRequestTime = Date.now();
   }
 
   private sleep(ms: number): Promise<void> {
