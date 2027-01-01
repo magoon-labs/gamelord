@@ -6,6 +6,10 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+
 #include "libretro.h"
 
 static uint64_t host;
@@ -16,6 +20,17 @@ void gl_set_host(uint64_t handle) { host = handle; }
 
 /* Where `bytes` are in memory, for a core that keeps a pointer to them. */
 uint64_t gl_address(const uint8_t *bytes) { return (uint64_t)(uintptr_t)bytes; }
+
+/* Where this program is, for starting another copy of it. */
+const char *gl_program_path(void) {
+#ifdef __APPLE__
+    static char path[4096];
+    uint32_t size = sizeof path;
+    return _NSGetExecutablePath(path, &size) == 0 ? path : NULL;
+#else
+    return "/proc/self/exe";
+#endif
+}
 
 /* Cores call this themselves, so it prints warnings and errors straight away. */
 void gl_core_log(enum retro_log_level level, const char *format, ...) {

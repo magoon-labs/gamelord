@@ -378,11 +378,21 @@ fn State.turn_page(mut s: State) {
     s.catalog.narrow(s.system, s.search)
 }
 
+/// Where this program is, from `core_log.c`.
+pub extern service Program {
+    priv fn path() -> Option<std.ffi.CStr> = "gl_program_path"
+}
+
+fn program_path() -> str needs { Program } {
+    let .Some(path) = Program.path() else { return "" }
+    path.to_str() ?? ""
+}
+
 /// Starts a prepared game in a player of its own, which outlives this window. Returns what went
 /// wrong, if anything did.
-fn play(core: str, rom: str, states: str, bios: str) -> str needs { std.sys.Process } {
+fn play(core: str, rom: str, states: str, bios: str) -> str needs { std.sys.Process, Program } {
     let name = gamelord_player.states.stem(rom)
-    let command = std.sys.command("/proc/self/exe")
+    let command = std.sys.command(program_path())
     for argument in [core.clone(), rom.clone(), "--states", states.clone(), "--bios", bios.clone(), "--show-error"] { std.sys.arg(mut command, argument) }
     try {
         let child = std.sys.spawn_io(command, std.sys.SpawnOptions { detached: true, stdout: .Inherit, stderr: .Inherit, ..std.sys.SpawnOptions.piped() })?
@@ -414,7 +424,7 @@ struct Paths { electron: str, data: str, cache: str, states: str }
 fn paths() -> Paths needs { std.sys.Env } {
     let home = std.sys.Env.var("HOME") ?? "."
     Paths {
-        electron: "${std.sys.Env.var("XDG_CONFIG_HOME") ?? "$home/.config"}/GameLord",
+        electron: if std.os.target() is .MacOs { "$home/Library/Application Support/GameLord" } else { "${std.sys.Env.var("XDG_CONFIG_HOME") ?? "$home/.config"}/GameLord" },
         data: "${std.sys.Env.var("XDG_DATA_HOME") ?? "$home/.local/share"}/gamelord-blood",
         cache: "${std.sys.Env.var("XDG_CACHE_HOME") ?? "$home/.cache"}/gamelord-blood",
         states: "$home/.local/state/gamelord-blood",
@@ -506,7 +516,7 @@ fn State.drop_covers(mut s: State) -> Vec<ui.ImageId> {
 }
 
 /// Takes in what the loader says. Returns whether the games changed.
-fn State.hear(mut s: State, mut progress: gamelord_player.shelves.Progress, move item: gamelord_player.loader.News, paths: Paths) -> bool needs { std.sys.Process } {
+fn State.hear(mut s: State, mut progress: gamelord_player.shelves.Progress, move item: gamelord_player.loader.News, paths: Paths) -> bool needs { std.sys.Process, Program } {
     match move item {
         // A folder the user removed meanwhile is of no interest any more.
         .Scanned { root, found } => if s.shelves.roots.contains(root) { s.shelves.take(mut progress, move found) } else { false }
@@ -550,7 +560,7 @@ fn State.hear(mut s: State, mut progress: gamelord_player.shelves.Progress, move
 }
 
 /// Opens the library window and runs until it closes.
-pub fn run() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost } {
+pub fn run() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, Program } {
     let paths = paths()
     let file = "${paths.data}/library.json"
     let (known, problem) = read_known("${paths.electron}/library.json")
@@ -596,7 +606,7 @@ fn show(
     mut state: State, known: Vec<gamelord_player.catalog.Known>, paths: Paths, file: str,
     jobs: std.sync.Channel<gamelord_player.loader.Job>, news: std.sync.Channel<gamelord_player.loader.News>,
     cover_jobs: std.sync.Channel<gamelord_player.covers.Job>, cover_news: std.sync.Channel<gamelord_player.covers.News>,
-) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
+) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, Program } {
     let artwork = "${paths.electron}/artwork"
     state.catalog = gamelord_player.catalog.gather(state.shelves, known, artwork)
     state.refresh()

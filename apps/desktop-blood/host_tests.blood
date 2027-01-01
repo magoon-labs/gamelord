@@ -35,7 +35,7 @@ test "a missing core, a file that isn't a core and a missing ROM each say so" {
     provide { std.sys.Host, std.Unsafe } { provide { Libretro } {
         let missing = try start(Launch { core_path: "/nonexistent/core.so", rom_path: "/x" })
         assert missing is .Err(e) && e.message.contains("/nonexistent/core.so")
-        let other = try start(Launch { core_path: "libm.so.6", rom_path: "/x" })
+        let other = try start(Launch { core_path: if std.os.target() is .MacOs { "/usr/lib/libSystem.B.dylib" } else { "libm.so.6" }, rom_path: "/x" })
         assert other is .Err(e) && e.message.contains("retro_")
         let rom = try start(launch("/nonexistent/rom.nes"))
         assert rom is .Err(e) && e.message.contains("/nonexistent/rom.nes")

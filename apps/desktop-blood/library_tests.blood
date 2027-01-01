@@ -57,7 +57,7 @@ test "a new search or system starts at the top" {
 }
 
 test "a second game waits until the first is ready, and a failure is shown and forgotten" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Program } {
         let s = sample(3)
         let progress = gamelord_player.shelves.Progress { root: "/r" }
         press(mut s, .Play { game: 0 })
@@ -71,7 +71,7 @@ test "a second game waits until the first is ready, and a failure is shown and f
 }
 
 test "folders can be added, and news about a removed one is ignored" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Program } {
         let s = sample(3)
         let progress = gamelord_player.shelves.Progress { root: "/r" }
         press(mut s, .AddFolder)
@@ -91,7 +91,7 @@ test "folders can be added, and news about a removed one is ignored" {
 }
 
 test "a folder that can't be reached keeps its games and says so until it's back" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Program } {
         let s = sample(3)
         s.scans = ["/r"]
         let progress = gamelord_player.shelves.Progress { root: "/r" }

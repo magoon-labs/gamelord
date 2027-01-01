@@ -10,7 +10,7 @@ rm -f "$player/gamelord-player"
 rm -rf "$member"
 mkdir -p "$member"
 trap 'rm -rf "$member"' EXIT
-cp "$player"/*.blood "$player"/*.c "$player"/*.h "$member"/
+cp "$player"/*.blood "$player"/*.c "$player"/*.h "$player"/*.m "$member"/
 # The host's tests load this like any other core.
 tests=$(mktemp -d)
 trap 'rm -rf "$member" "$tests"' EXIT

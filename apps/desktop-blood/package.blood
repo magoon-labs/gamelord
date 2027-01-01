@@ -9,5 +9,10 @@ Package {
         symbols: ["gl_*", "dlopen", "dlsym", "dlclose", "dlerror", "@indirect"]
         common: Link { c_sources: ["core_log.c"] }
         linux: Link { c_sources: ["audio_out.c", "gamepad.c", "gamepad_virtual.c"], libs: ["dl", "asound", "SDL3"] }
+        macos: Link {
+            c_sources: ["audio_out_mac.c", "gamepad_mac.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["AudioToolbox", "CoreAudio", "Foundation", "GameController"]
+        }
     }
 }
