@@ -10,6 +10,7 @@ import { CheatDatabaseService } from "../services/CheatDatabaseService";
 import { CheatPersistenceService } from "../services/CheatPersistenceService";
 import { ScreenScraperError } from "../services/ScreenScraperClient";
 import { GameWindowManager } from "../GameWindowManager";
+import type { LaunchFlight } from "../launchFlight";
 import type { AutoUpdaterService } from "../services/AutoUpdaterService";
 import { Game, GameSystem } from "../../types/library";
 import type { AmbiguousRomFile } from "../services/LibraryService";
@@ -120,8 +121,9 @@ export class IPCHandlers {
         systemId: string,
         emulatorId?: string,
         coreName?: string,
-        cardBounds?: { x: number; y: number; width: number; height: number },
       ) => {
+        /** The cover art flight, until a game window takes it over. */
+        let unusedFlight: LaunchFlight | null = null;
         try {
           // Find the game in the library to get full metadata
           const games = this.libraryService.getGames(systemId);
@@ -146,169 +148,152 @@ export class IPCHandlers {
             ipcLog.warn("Cheat database download failed:", error);
           });
 
-          // Convert renderer-relative card bounds to screen coordinates
-          let cardScreenBounds: { x: number; y: number; width: number; height: number } | undefined;
-          if (cardBounds) {
-            const senderWindow = BrowserWindow.fromWebContents(event.sender);
-            if (senderWindow) {
-              const windowBounds = senderWindow.getContentBounds();
-              cardScreenBounds = {
-                x: windowBounds.x + cardBounds.x,
-                y: windowBounds.y + cardBounds.y,
-                width: cardBounds.width,
-                height: cardBounds.height,
-              };
-            }
-          }
+          const library = BrowserWindow.fromWebContents(event.sender);
+          const flight = library && this.gameWindowManager.prepareLaunchFlight(library, game);
+          unusedFlight = flight;
 
           // Launch the emulator with optional specific core
-          await this.emulatorManager.launchGame(romPath, systemId, emulatorId, undefined, coreName);
+          await this.emulatorManager.launchGame(romPath, systemId, emulatorId, coreName);
 
-          let gameWindow: BrowserWindow;
-          if (this.emulatorManager.isNativeMode()) {
-            // Native mode: single window, game renders inside BrowserWindow canvas
-            const nativeCore = this.emulatorManager.getCurrentEmulator() as LibretroNativeCore;
+          const nativeCore = this.emulatorManager.getCurrentEmulator() as LibretroNativeCore;
 
-            // Check for autosave and prompt user with custom dialog
-            let shouldResume = false;
-            if (nativeCore.hasAutoSave()) {
-              const mainWindow = BrowserWindow.getFocusedWindow();
-              if (mainWindow) {
-                const response = await this.showResumeGameDialog(mainWindow, game.id, game.title);
+          // Check for autosave and prompt user with custom dialog
+          let shouldResume = false;
+          if (nativeCore.hasAutoSave()) {
+            const mainWindow = BrowserWindow.getFocusedWindow();
+            if (mainWindow) {
+              const response = await this.showResumeGameDialog(mainWindow, game.id, game.title);
 
-                if (response.action === "cancel") {
-                  await this.emulatorManager.stopEmulator();
-                  return { success: false, error: "cancelled" };
-                }
-
-                shouldResume = response.action === "resume";
-                if (!shouldResume) {
-                  nativeCore.deleteAutoSave();
-                }
-
-                // If remember was true, the renderer saves the preference to
-                // localStorage before sending the IPC response (same pattern
-                // as core-preference). On subsequent launches the renderer
-                // auto-responds without showing the dialog.
+              if (response.action === "cancel") {
+                await this.emulatorManager.stopEmulator();
+                return { success: false, error: "cancelled" };
               }
-            }
 
-            // Spawn the emulation worker process
-            const workerClient = new EmulationWorkerClient();
-            const addonPath = resolveAddonPath();
-
-            // Build disc paths for multi-disc games.
-            // Strategy: use .m3u paths (includes missing files) or library entries.
-            let discPaths: Array<string> | undefined;
-            let initialDiscIndex: number | undefined;
-            let missingDiscIndices: Array<number> | undefined;
-            if (game.m3uPath) {
-              // .m3u knows about all discs, even ones not in the library
-              const m3uPaths = await this.libraryService.parseM3uPlaylist(game.m3uPath);
-              if (m3uPaths.length > 1) {
-                discPaths = m3uPaths;
-                // Find which disc the user launched
-                const launchedIdx = m3uPaths.indexOf(game.romPath);
-                initialDiscIndex = launchedIdx >= 0 ? launchedIdx : 0;
-                // Check which disc files are missing from disk
-                const missing: Array<number> = [];
-                for (let i = 0; i < m3uPaths.length; i++) {
-                  if (!fs.existsSync(m3uPaths[i])) {
-                    missing.push(i);
-                  }
-                }
-                if (missing.length > 0) {
-                  missingDiscIndices = missing;
-                }
+              shouldResume = response.action === "resume";
+              if (!shouldResume) {
+                nativeCore.deleteAutoSave();
               }
-            } else if (game.discGroup) {
-              const allGames = this.libraryService.getGames(systemId);
-              const groupGames = allGames
-                .filter((g) => g.discGroup === game.discGroup)
-                .sort((a, b) => (a.discNumber ?? 0) - (b.discNumber ?? 0));
 
-              // If we have a discTotal but fewer library entries, create
-              // placeholder slots for missing discs so the UI can show browse
-              const knownTotal = game.discTotal ?? groupGames.length;
-              if (knownTotal > 1) {
-                discPaths = new Array<string>(knownTotal).fill("");
-                const missing: Array<number> = [];
-                for (const g of groupGames) {
-                  const idx = (g.discNumber ?? 1) - 1;
-                  if (idx >= 0 && idx < knownTotal) {
-                    discPaths[idx] = g.romPath;
-                  }
-                }
-                for (let i = 0; i < knownTotal; i++) {
-                  if (!discPaths[i]) {
-                    missing.push(i);
-                  }
-                }
-                if (missing.length > 0) {
-                  missingDiscIndices = missing;
-                }
-                const launchedIdx = groupGames.findIndex((g) => g.id === game.id);
-                initialDiscIndex =
-                  launchedIdx >= 0 ? (groupGames[launchedIdx].discNumber ?? 1) - 1 : 0;
-              }
-            }
-
-            const { avInfo, saveStatesSupported } = await workerClient.init({
-              corePath: nativeCore.getCorePath(),
-              romPath: nativeCore.getRomPath(),
-              systemDir: nativeCore.getSystemDir(),
-              saveDir: nativeCore.getSaveDir(),
-              sramDir: nativeCore.getSramDir(),
-              saveStatesDir: nativeCore.getSaveStatesDir(),
-              addonPath,
-              discPaths,
-              initialDiscIndex,
-              forceHWSaveStates: true,
-            });
-
-            // Store the worker client on the emulator manager for control routing
-            this.emulatorManager.setWorkerClient(workerClient);
-
-            // Auto-apply persisted cheats (non-blocking)
-            this.autoApplyCheats(workerClient, game).catch((error) => {
-              ipcLog.warn("Failed to auto-apply cheats:", error);
-            });
-
-            gameWindow = this.gameWindowManager.createNativeGameWindow(
-              game,
-              workerClient,
-              avInfo,
-              shouldResume,
-              cardScreenBounds,
-              discPaths
-                ? {
-                    paths: discPaths,
-                    initialIndex: initialDiscIndex ?? 0,
-                    missingIndices: missingDiscIndices,
-                  }
-                : undefined,
-              saveStatesSupported,
-            );
-          } else {
-            // Legacy overlay mode: external RetroArch process
-            gameWindow = this.gameWindowManager.createGameWindow(game);
-
-            // Start tracking RetroArch window to overlay our controls
-            const pid = this.emulatorManager.getCurrentEmulatorPid();
-            if (pid) {
-              this.gameWindowManager.startTrackingRetroArchWindow(game.id, pid);
-            } else {
-              ipcLog.warn("Could not get emulator PID for window tracking");
+              // If remember was true, the renderer saves the preference to
+              // localStorage before sending the IPC response (same pattern
+              // as core-preference). On subsequent launches the renderer
+              // auto-responds without showing the dialog.
             }
           }
+
+          // Spawn the emulation worker process
+          const workerClient = new EmulationWorkerClient();
+          const addonPath = resolveAddonPath();
+
+          // Build disc paths for multi-disc games.
+          // Strategy: use .m3u paths (includes missing files) or library entries.
+          let discPaths: Array<string> | undefined;
+          let initialDiscIndex: number | undefined;
+          let missingDiscIndices: Array<number> | undefined;
+          if (game.m3uPath) {
+            // .m3u knows about all discs, even ones not in the library
+            const m3uPaths = await this.libraryService.parseM3uPlaylist(game.m3uPath);
+            if (m3uPaths.length > 1) {
+              discPaths = m3uPaths;
+              // Find which disc the user launched
+              const launchedIdx = m3uPaths.indexOf(game.romPath);
+              initialDiscIndex = launchedIdx >= 0 ? launchedIdx : 0;
+              // Check which disc files are missing from disk
+              const missing: Array<number> = [];
+              for (let i = 0; i < m3uPaths.length; i++) {
+                if (!fs.existsSync(m3uPaths[i])) {
+                  missing.push(i);
+                }
+              }
+              if (missing.length > 0) {
+                missingDiscIndices = missing;
+              }
+            }
+          } else if (game.discGroup) {
+            const allGames = this.libraryService.getGames(systemId);
+            const groupGames = allGames
+              .filter((g) => g.discGroup === game.discGroup)
+              .sort((a, b) => (a.discNumber ?? 0) - (b.discNumber ?? 0));
+
+            // If we have a discTotal but fewer library entries, create
+            // placeholder slots for missing discs so the UI can show browse
+            const knownTotal = game.discTotal ?? groupGames.length;
+            if (knownTotal > 1) {
+              discPaths = new Array<string>(knownTotal).fill("");
+              const missing: Array<number> = [];
+              for (const g of groupGames) {
+                const idx = (g.discNumber ?? 1) - 1;
+                if (idx >= 0 && idx < knownTotal) {
+                  discPaths[idx] = g.romPath;
+                }
+              }
+              for (let i = 0; i < knownTotal; i++) {
+                if (!discPaths[i]) {
+                  missing.push(i);
+                }
+              }
+              if (missing.length > 0) {
+                missingDiscIndices = missing;
+              }
+              const launchedIdx = groupGames.findIndex((g) => g.id === game.id);
+              initialDiscIndex =
+                launchedIdx >= 0 ? (groupGames[launchedIdx].discNumber ?? 1) - 1 : 0;
+            }
+          }
+
+          const { avInfo, saveStatesSupported } = await workerClient.init({
+            corePath: nativeCore.getCorePath(),
+            romPath: nativeCore.getRomPath(),
+            systemDir: nativeCore.getSystemDir(),
+            saveDir: nativeCore.getSaveDir(),
+            sramDir: nativeCore.getSramDir(),
+            saveStatesDir: nativeCore.getSaveStatesDir(),
+            addonPath,
+            discPaths,
+            initialDiscIndex,
+            forceHWSaveStates: true,
+          });
+
+          // Store the worker client on the emulator manager for control routing
+          this.emulatorManager.setWorkerClient(workerClient);
+
+          // Auto-apply persisted cheats (non-blocking)
+          this.autoApplyCheats(workerClient, game).catch((error) => {
+            ipcLog.warn("Failed to auto-apply cheats:", error);
+          });
+
+          const gameWindow = this.gameWindowManager.createNativeGameWindow(
+            game,
+            workerClient,
+            avInfo,
+            shouldResume,
+            discPaths
+              ? {
+                  paths: discPaths,
+                  initialIndex: initialDiscIndex ?? 0,
+                  missingIndices: missingDiscIndices,
+                }
+              : undefined,
+            saveStatesSupported,
+            flight,
+          );
+          unusedFlight = null;
 
           this.playSessions.set(gameWindow.id, { gameId: game.id, startedAt: Date.now() });
           await this.recordLastPlayed(game.id);
+
+          // The library shows the card as launching until this returns, so wait
+          // for the art to leave it.
+          if (!unusedFlight) {
+            await flight?.takeoff;
+          }
 
           return { success: true };
         } catch (error) {
           ipcLog.error("Failed to launch emulator:", error);
           return { success: false, error: errorMessage(error) };
+        } finally {
+          unusedFlight?.destroy();
         }
       },
     );
@@ -481,7 +466,7 @@ export class IPCHandlers {
     // Cheats
     ipcMain.handle(
       "cheats:listForGame",
-      async (event: IpcMainInvokeEvent, systemId: string, romFilename: string) => {
+      async (event: IpcMainInvokeEvent, gameId: string, systemId: string, romFilename: string) => {
         try {
           // Pass the CD-ROM serial and core ID for chtdb serial-based lookup.
           // Chtdb cheats are only included when the active core is SwanStation,
@@ -492,19 +477,11 @@ export class IPCHandlers {
 
           // Fall back to the serial stored in the game's metadata (from ScreenScraper)
           // when the core doesn't expose it at runtime (e.g. SwanStation).
-          let serial = runtimeSerial;
-          if (!serial) {
-            const game = this.libraryService
-              .getGames(systemId)
-              .find((g) => g.romPath.endsWith(romFilename));
-            serial = game?.serial;
-          }
+          const serial = runtimeSerial ?? this.libraryService.getGame(gameId)?.serial;
 
-          const cheats = this.cheatDatabaseService.getCheatsForGame(
-            systemId,
-            romFilename,
-            serial,
-            coreId,
+          const cheats = this.cheatPersistenceService.getDatabaseCheats(
+            gameId,
+            this.cheatDatabaseService.getCheatsForGame(systemId, romFilename, serial, coreId),
           );
           return { success: true, cheats };
         } catch (error) {
@@ -670,7 +647,7 @@ export class IPCHandlers {
       forwardEvent("cheats:downloadProgress", data),
     );
 
-    // Native mode: game window close doesn't go through EmulatorManager events,
+    // Game window close doesn't go through EmulatorManager events,
     // so we listen on GameWindowManager directly to end gameplay mode and the
     // window's play session.
     this.gameWindowManager.on("gameWindowClosed", ({ windowId }: { windowId: number }) => {
@@ -875,6 +852,10 @@ export class IPCHandlers {
     this.artworkService.on("syncComplete", (data) =>
       forwardToLibraryWindows("artwork:syncComplete", data),
     );
+    // Metadata filled in by the background backfill
+    this.artworkService.on("gameUpdated", (data) =>
+      forwardToLibraryWindows("library:gameUpdated", data),
+    );
 
     ipcMain.handle("artwork:syncGame", async (_event, gameId: string) => {
       try {
@@ -1019,6 +1000,7 @@ export class IPCHandlers {
     // async shutdown — the utility process can be torn down by Electron
     // before the shutdown handshake completes.
     this.emulatorManager.prepareForQuit();
+    this.cheatDatabaseService.dispose();
 
     // Game windows are only destroyed after cleanup resolves, too late for
     // their play sessions to be written before the process exits.

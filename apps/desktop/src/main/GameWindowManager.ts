@@ -1,35 +1,45 @@
-import { app, BrowserWindow, ipcMain, MessageChannelMain, nativeImage, screen } from "electron";
-import { createGameWindowStartup, onGameRendererReady } from "./gameWindowStartup";
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  MessageChannelMain,
+  nativeImage,
+  screen,
+  systemPreferences,
+} from "electron";
+import {
+  createGameWindowStartup,
+  GAME_COVER_PAINTED_CHANNEL,
+  GAME_RENDERER_READY_CHANNEL,
+  onRendererMessage,
+} from "./gameWindowStartup";
 import path from "node:path";
 import { EventEmitter } from "node:events";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import type { Game } from "../types/library";
 import { getDisplayType } from "../types/displayType";
 import type { EmulationWorkerClient } from "./emulator/EmulationWorkerClient";
 import type { AVInfo } from "./workers/core-worker-protocol";
 import { animateWindowClose } from "./windowCloseAnimation";
-import { animateWindowOpen } from "./windowOpenAnimation";
+import { REDUCED_MOTION_ARG } from "../types/launchFlight";
+import { LaunchFlight } from "./launchFlight";
 import { manageWindowState, saveWindowStateNow, type WindowStateConfig } from "./utils/windowState";
 import { gameWindowLog } from "./logger";
 import { sentryRendererArguments } from "./sentry";
 
-const execFileAsync = promisify(execFile);
-
-const TITLE_BAR_HEIGHT = 28; // standard macOS title bar
-const POLL_INTERVAL = 200; // ms
-
-export type GameWindowMode = "overlay" | "native";
+/** Time for the revealed game window to reach the screen before the art above it goes away. */
+const HANDOVER_MS = 50;
+/** How long to wait for the game window to draw its cover before showing it anyway. */
+const COVER_TIMEOUT_MS = 5000;
 
 /** Max time to wait for the renderer's shutdown animation + OS window fade before force-closing. */
 const SHUTDOWN_ANIMATION_TIMEOUT = 2000;
 
+const prefersReducedMotion = () => systemPreferences.getAnimationSettings().prefersReducedMotion;
+
 export class GameWindowManager extends EventEmitter {
   private gameWindows = new Map<string, BrowserWindow>();
-  private trackingIntervals = new Map<string, ReturnType<typeof setInterval>>();
   private frameIntervals = new Map<string, ReturnType<typeof setInterval>>();
   private readonly preloadPath: string;
-  private activeWorkerClient: EmulationWorkerClient | null = null;
   /** Windows that have completed their shutdown animation and are ready to be destroyed. */
   private readyToCloseWindows = new Set<number>();
   /** Safety timeout handles so we can clear them on cleanup. */
@@ -42,7 +52,15 @@ export class GameWindowManager extends EventEmitter {
   }
 
   /**
-   * Create a game window in native mode — the game renders inside the
+   * Start loading the cover art flight, so it's ready by the time the core is.
+   * The caller must destroy it if no game window takes it over.
+   */
+  prepareLaunchFlight(library: BrowserWindow, game: Game): LaunchFlight | null {
+    return prefersReducedMotion() ? null : new LaunchFlight(library, game, this.preloadPath);
+  }
+
+  /**
+   * Create a game window — the game renders inside the
    * BrowserWindow via canvas. Single window, single title bar.
    *
    * The emulation loop runs in a utility process managed by the worker
@@ -54,9 +72,10 @@ export class GameWindowManager extends EventEmitter {
     workerClient: EmulationWorkerClient,
     avInfo: AVInfo,
     shouldResume = false,
-    cardScreenBounds?: { x: number; y: number; width: number; height: number },
     discInfo?: { paths: Array<string>; initialIndex: number; missingIndices?: Array<number> },
     saveStatesSupported = true,
+    /** Flies the cover art to the window. This window destroys it when it's done. */
+    flight?: LaunchFlight | null,
   ): BrowserWindow {
     const existingWindow = this.gameWindows.get(game.id);
     if (existingWindow && !existingWindow.isDestroyed()) {
@@ -98,8 +117,6 @@ export class GameWindowManager extends EventEmitter {
       manualCloseSave: true,
     };
 
-    const hasHeroTransition = !!cardScreenBounds;
-
     const isMac = process.platform === "darwin";
 
     // Dev-mode icon for taskbar/title bar (production embeds via electron-builder)
@@ -118,10 +135,13 @@ export class GameWindowManager extends EventEmitter {
       titleBarStyle: "hidden",
       ...(isMac ? { trafficLightPosition: { x: 10, y: 10 } } : {}),
       backgroundColor: "#000000",
-      show: !hasHeroTransition, // Hide initially if hero transition will animate it
+      show: false,
       webPreferences: {
         preload: this.preloadPath,
-        additionalArguments: sentryRendererArguments(),
+        additionalArguments: [
+          ...sentryRendererArguments(),
+          ...(prefersReducedMotion() ? [REDUCED_MOTION_ARG] : []),
+        ],
         contextIsolation: true,
         nodeIntegration: false,
         // Required for WebGL drawingBufferToneMapping({ mode: 'extended' })
@@ -135,7 +155,45 @@ export class GameWindowManager extends EventEmitter {
 
     // Restore saved position/size and attach resize/move state tracking.
     // Must come after setAspectRatio so subsequent user resizes stay correct.
-    manageWindowState(gameWindow, gameWindowConfig);
+    const { isFullScreen } = manageWindowState(gameWindow, gameWindowConfig);
+
+    const endFlight = () => flight?.destroy();
+    gameWindow.once("closed", endFlight);
+
+    let isRevealed = false;
+    let isCancelled = false;
+    const reveal = () => {
+      clearTimeout(coverTimeout);
+      if (isCancelled || gameWindow.isDestroyed()) {
+        return;
+      }
+      isRevealed = true;
+      gameWindow.setOpacity(1);
+      gameWindow.show();
+      setTimeout(endFlight, HANDOVER_MS);
+    };
+    // If the page fails, show the window anyway, so it can be closed and the art goes away.
+    const coverTimeout = setTimeout(reveal, COVER_TIMEOUT_MS);
+    gameWindow.webContents.once("render-process-gone", reveal);
+    // The window has keyboard focus before it's visible, so it can be closed mid-flight.
+    // It then stays hidden instead of powering on just to shut down.
+    gameWindow.once("close", () => {
+      if (!isRevealed) {
+        isCancelled = true;
+        endFlight();
+        // macOS would fade the see-through window out as a grey box when it closes.
+        gameWindow.hide();
+      }
+    });
+
+    // Show the window invisibly as soon as it can paint. It gets keyboard focus
+    // and starts drawing the game under its cover before it's revealed.
+    gameWindow.once("ready-to-show", () => {
+      if (!isRevealed) {
+        gameWindow.setOpacity(0);
+        gameWindow.show();
+      }
+    });
 
     if (process.env.ELECTRON_RENDERER_URL) {
       gameWindow.loadURL(`${process.env.ELECTRON_RENDERER_URL}/game-window.html`);
@@ -144,16 +202,15 @@ export class GameWindowManager extends EventEmitter {
     }
 
     const startup = createGameWindowStartup({
-      hasHeroTransition,
+      hasFlight: Boolean(flight),
       sendInitialState: () => {
         // Connect the worker straight to this window, so main process work
-        // can't delay video and audio.
+        // can't delay video, audio or input.
         const { port1, port2 } = new MessageChannelMain();
         workerClient.attachFramePort(port1);
         gameWindow.webContents.postMessage("game:frame-port", null, [port2]);
 
         gameWindow.webContents.send("game:loaded", game);
-        gameWindow.webContents.send("game:mode", "native");
         gameWindow.webContents.send("game:av-info", avInfo);
         gameWindow.webContents.send("game:save-states-supported", saveStatesSupported);
         if (discInfo) {
@@ -171,30 +228,25 @@ export class GameWindowManager extends EventEmitter {
         }
       },
       startBoot: () => {
-        gameWindow.webContents.send("game:ready-for-boot");
-        // With a card animation, the animation has already focused the window.
-        if (!hasHeroTransition) {
-          gameWindow.focus();
+        if (isCancelled) {
+          return;
         }
+        reveal();
+        gameWindow.webContents.send("game:ready-for-boot");
       },
     });
-    onGameRendererReady(gameWindow, startup.handleRendererReady);
+    onRendererMessage(gameWindow, GAME_RENDERER_READY_CHANNEL, startup.handleRendererReady);
+    onRendererMessage(gameWindow, GAME_COVER_PAINTED_CHANNEL, startup.handleCoverPainted);
 
-    // Run the hero transition if card bounds were provided.
-    // The window starts at the card's screen position and morphs to its
-    // final bounds, then signals the renderer to start the boot animation.
-    if (hasHeroTransition) {
-      const finalBounds = gameWindow.getBounds();
-      gameWindow.once("ready-to-show", () => {
-        animateWindowOpen(gameWindow, cardScreenBounds, finalBounds).then(() => {
-          if (!gameWindow.isDestroyed()) {
-            startup.handleHeroFinished();
-          }
-        });
-      });
+    if (isFullScreen) {
+      // There's no window-sized place to land.
+      endFlight();
     }
-
-    this.activeWorkerClient = workerClient;
+    void flight?.fly(gameWindow.getBounds()).then(() => {
+      if (!gameWindow.isDestroyed()) {
+        startup.handleFlightEnded();
+      }
+    });
 
     // Forward fatal errors to renderer
     workerClient.on("error", (err: { message: string; fatal: boolean }) => {
@@ -258,7 +310,6 @@ export class GameWindowManager extends EventEmitter {
         this.shutdownTimeouts.delete(windowId);
       }
       this.readyToCloseWindows.delete(windowId);
-      this.activeWorkerClient = null;
       this.gameWindows.delete(game.id);
 
       // Shut down the utility process now that the window is gone.
@@ -276,182 +327,6 @@ export class GameWindowManager extends EventEmitter {
     return gameWindow;
   }
 
-  /**
-   * Create an overlay game window (legacy mode for external RetroArch process).
-   */
-  createGameWindow(game: Game): BrowserWindow {
-    const existingWindow = this.gameWindows.get(game.id);
-    if (existingWindow && !existingWindow.isDestroyed()) {
-      existingWindow.close();
-    }
-
-    const gameWindow = new BrowserWindow({
-      width: 1024,
-      height: 768,
-      minWidth: 640,
-      minHeight: 480,
-      frame: false,
-      titleBarStyle: "hidden",
-      title: `GameLord - ${game.title}`,
-      transparent: true,
-      hasShadow: false,
-      backgroundColor: "#00000000",
-      skipTaskbar: true,
-      webPreferences: {
-        preload: this.preloadPath,
-        additionalArguments: sentryRendererArguments(),
-        contextIsolation: true,
-        nodeIntegration: false,
-      },
-    });
-
-    if (process.env.ELECTRON_RENDERER_URL) {
-      gameWindow.loadURL(`${process.env.ELECTRON_RENDERER_URL}/game-window.html`);
-    } else {
-      gameWindow.loadFile(path.join(__dirname, "../renderer/game-window.html"));
-    }
-
-    onGameRendererReady(gameWindow, () => {
-      gameWindow.webContents.send("game:loaded", game);
-      gameWindow.webContents.send("game:mode", "overlay");
-    });
-
-    const windowId = gameWindow.id;
-    gameWindow.on("closed", () => {
-      this.stopTracking(game.id);
-      this.gameWindows.delete(game.id);
-      this.emit("gameWindowClosed", { gameId: game.id, windowId });
-    });
-
-    this.gameWindows.set(game.id, gameWindow);
-    return gameWindow;
-  }
-
-  /**
-   * Get window bounds by PID using a simple JXA query (async).
-   */
-  private async getWindowBoundsByPid(
-    pid: number,
-  ): Promise<{ x: number; y: number; width: number; height: number } | null> {
-    try {
-      const script =
-        'const se=Application("System Events");' +
-        `const p=se.processes.whose({unixId:${pid}});` +
-        "if(p.length===0)throw 1;" +
-        "const w=p[0].windows[0];" +
-        "const o=w.position();const s=w.size();" +
-        "JSON.stringify({x:o[0],y:o[1],w:s[0],h:s[1]})";
-      const { stdout } = await execFileAsync("osascript", ["-l", "JavaScript", "-e", script], {
-        timeout: 3000,
-      });
-      const r = JSON.parse(stdout.trim());
-      return { x: r.x, y: r.y, width: r.w, height: r.h };
-    } catch {
-      return null;
-    }
-  }
-
-  startTrackingRetroArchWindow(gameId: string, pid: number): void {
-    const gameWindow = this.gameWindows.get(gameId);
-    if (!gameWindow || gameWindow.isDestroyed()) {
-      gameWindowLog.warn(`Game window for ${gameId} not found or destroyed`);
-      return;
-    }
-
-    gameWindow.setAlwaysOnTop(true, "floating");
-    gameWindow.setIgnoreMouseEvents(true, { forward: true });
-    gameWindow.show();
-
-    let lastBounds = "";
-    let controlsVisible = false;
-    let polling = false;
-    let missCount = 0;
-    const MAX_MISSES = 5; // consecutive failures before assuming window is gone
-
-    const poll = async () => {
-      if (polling) {
-        return;
-      }
-      polling = true;
-      try {
-        if (gameWindow.isDestroyed()) {
-          this.stopTracking(gameId);
-          return;
-        }
-
-        const rawBounds = await this.getWindowBoundsByPid(pid);
-        if (!rawBounds) {
-          missCount++;
-          if (missCount >= MAX_MISSES) {
-            this.stopTracking(gameId);
-            if (!gameWindow.isDestroyed()) {
-              gameWindow.close();
-            }
-          }
-          return;
-        }
-        missCount = 0;
-
-        // Detect if window is fullscreen (position 0,0 and matches a display)
-        const displays = screen.getAllDisplays();
-        const isFullscreen = displays.some(
-          (d) =>
-            rawBounds.x === d.bounds.x &&
-            rawBounds.y === d.bounds.y &&
-            rawBounds.width === d.bounds.width &&
-            rawBounds.height === d.bounds.height,
-        );
-
-        const titleOffset = isFullscreen ? 0 : TITLE_BAR_HEIGHT;
-        const bounds = {
-          x: rawBounds.x,
-          y: rawBounds.y + titleOffset,
-          width: rawBounds.width,
-          height: rawBounds.height - titleOffset,
-        };
-
-        // Only update bounds if they changed
-        const boundsKey = `${bounds.x},${bounds.y},${bounds.width},${bounds.height}`;
-        if (boundsKey !== lastBounds) {
-          gameWindow.setBounds(bounds);
-          lastBounds = boundsKey;
-        }
-
-        // Check cursor position (instant, no blocking)
-        const cursor = screen.getCursorScreenPoint();
-        const inOverlay =
-          cursor.x >= bounds.x &&
-          cursor.x <= bounds.x + bounds.width &&
-          cursor.y >= bounds.y &&
-          cursor.y <= bounds.y + bounds.height;
-
-        if (inOverlay && !controlsVisible) {
-          controlsVisible = true;
-          gameWindow.setIgnoreMouseEvents(false);
-          gameWindow.webContents.send("overlay:show-controls", true);
-        } else if (!inOverlay && controlsVisible) {
-          controlsVisible = false;
-          gameWindow.setIgnoreMouseEvents(true, { forward: true });
-          gameWindow.webContents.send("overlay:show-controls", false);
-        }
-      } finally {
-        polling = false;
-      }
-    };
-
-    const interval = setInterval(poll, POLL_INTERVAL);
-
-    this.trackingIntervals.set(gameId, interval);
-  }
-
-  stopTracking(gameId: string): void {
-    const interval = this.trackingIntervals.get(gameId);
-    if (interval) {
-      clearInterval(interval);
-      this.trackingIntervals.delete(gameId);
-    }
-  }
-
   private stopFramePush(gameId: string): void {
     const interval = this.frameIntervals.get(gameId);
     if (interval) {
@@ -461,7 +336,6 @@ export class GameWindowManager extends EventEmitter {
   }
 
   closeGameWindow(gameId: string): void {
-    this.stopTracking(gameId);
     this.stopFramePush(gameId);
     const window = this.gameWindows.get(gameId);
     if (window && !window.isDestroyed()) {
@@ -470,9 +344,6 @@ export class GameWindowManager extends EventEmitter {
   }
 
   closeAllGameWindows(): void {
-    for (const [gameId] of this.trackingIntervals) {
-      this.stopTracking(gameId);
-    }
     for (const [gameId] of this.frameIntervals) {
       this.stopFramePush(gameId);
     }
@@ -525,13 +396,6 @@ export class GameWindowManager extends EventEmitter {
       }
     });
 
-    ipcMain.on("game-window:set-click-through", (event, clickThrough: boolean) => {
-      const window = BrowserWindow.fromWebContents(event.sender);
-      if (window) {
-        window.setIgnoreMouseEvents(clickThrough, { forward: true });
-      }
-    });
-
     ipcMain.on("game-window:set-traffic-light-visible", (event, visible: boolean) => {
       const window = BrowserWindow.fromWebContents(event.sender);
       // setWindowButtonVisibility is macOS-only (controls traffic light buttons)
@@ -560,18 +424,6 @@ export class GameWindowManager extends EventEmitter {
         });
       }
     });
-
-    // Input forwarding from renderer to emulation worker
-    ipcMain.on("game:input", (_event, port: number, id: number, pressed: boolean) => {
-      this.activeWorkerClient?.setInput(port, id, pressed);
-    });
-
-    ipcMain.on(
-      "game:input-analog",
-      (_event, port: number, index: number, id: number, value: number) => {
-        this.activeWorkerClient?.setInputAnalog(port, index, id, value);
-      },
-    );
   }
 
   destroy(): void {
@@ -583,15 +435,11 @@ export class GameWindowManager extends EventEmitter {
     this.readyToCloseWindows.clear();
 
     this.closeAllGameWindows();
-    this.activeWorkerClient = null;
     ipcMain.removeAllListeners("game-window:minimize");
     ipcMain.removeAllListeners("game-window:maximize");
     ipcMain.removeAllListeners("game-window:close");
     ipcMain.removeAllListeners("game-window:toggle-fullscreen");
-    ipcMain.removeAllListeners("game-window:set-click-through");
     ipcMain.removeAllListeners("game-window:set-traffic-light-visible");
     ipcMain.removeAllListeners("game-window:ready-to-close");
-    ipcMain.removeAllListeners("game:input");
-    ipcMain.removeAllListeners("game:input-analog");
   }
 }

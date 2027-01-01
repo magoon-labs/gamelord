@@ -14,13 +14,13 @@ vi.mock("electron", () => ({
 import {
   createGameWindowStartup,
   GAME_RENDERER_READY_CHANNEL,
-  onGameRendererReady,
+  onRendererMessage,
 } from "./gameWindowStartup";
 
-function setup(hasHeroTransition: boolean) {
+function setup(hasFlight: boolean) {
   const calls: Array<string> = [];
   const startup = createGameWindowStartup({
-    hasHeroTransition,
+    hasFlight,
     sendInitialState: () => calls.push("state"),
     startBoot: () => calls.push("boot"),
   });
@@ -30,48 +30,63 @@ function setup(hasHeroTransition: boolean) {
 describe("createGameWindowStartup", () => {
   it("sends nothing until the renderer is ready", () => {
     const { calls, startup } = setup(true);
-    startup.handleHeroFinished();
+    startup.handleFlightEnded();
     expect(calls).toEqual([]);
   });
 
-  it("sends the state before booting when there is no card animation", () => {
-    const { calls, startup } = setup(false);
-    startup.handleRendererReady();
-    expect(calls).toEqual(["state", "boot"]);
-  });
-
-  it("holds the boot until the card animation finishes", () => {
+  it("holds the boot until the cover has painted", () => {
     const { calls, startup } = setup(true);
+    startup.handleFlightEnded();
     startup.handleRendererReady();
     expect(calls).toEqual(["state"]);
-    startup.handleHeroFinished();
+    startup.handleCoverPainted();
     expect(calls).toEqual(["state", "boot"]);
   });
 
-  it("boots when the renderer is ready after the card animation finished", () => {
-    const { calls, startup } = setup(true);
-    startup.handleHeroFinished();
+  it("sends the state before booting when there is no art flight", () => {
+    const { calls, startup } = setup(false);
     startup.handleRendererReady();
+    startup.handleCoverPainted();
     expect(calls).toEqual(["state", "boot"]);
   });
 
-  it("does not boot twice if the card animation finishes again", () => {
+  it("holds the boot until the art flight finishes", () => {
     const { calls, startup } = setup(true);
     startup.handleRendererReady();
-    startup.handleHeroFinished();
-    startup.handleHeroFinished();
+    startup.handleCoverPainted();
+    expect(calls).toEqual(["state"]);
+    startup.handleFlightEnded();
+    expect(calls).toEqual(["state", "boot"]);
+  });
+
+  it("boots when the renderer has painted after the art flight finished", () => {
+    const { calls, startup } = setup(true);
+    startup.handleFlightEnded();
+    startup.handleRendererReady();
+    startup.handleCoverPainted();
+    expect(calls).toEqual(["state", "boot"]);
+  });
+
+  it("does not boot twice if the art flight finishes again", () => {
+    const { calls, startup } = setup(true);
+    startup.handleRendererReady();
+    startup.handleCoverPainted();
+    startup.handleFlightEnded();
+    startup.handleFlightEnded();
     expect(calls).toEqual(["state", "boot"]);
   });
 
   it("resends the state and boots again after a reload", () => {
     const { calls, startup } = setup(false);
     startup.handleRendererReady();
+    startup.handleCoverPainted();
     startup.handleRendererReady();
+    startup.handleCoverPainted();
     expect(calls).toEqual(["state", "boot", "state", "boot"]);
   });
 });
 
-describe("onGameRendererReady", () => {
+describe("onRendererMessage", () => {
   function createWindow() {
     const window = new EventEmitter() as EventEmitter & { webContents: object };
     window.webContents = {};
@@ -82,7 +97,7 @@ describe("onGameRendererReady", () => {
     ipcMainMock.current = new EventEmitter();
     const window = createWindow();
     const callback = vi.fn();
-    onGameRendererReady(window as never, callback);
+    onRendererMessage(window as never, GAME_RENDERER_READY_CHANNEL, callback);
 
     ipcMainMock.current.emit(GAME_RENDERER_READY_CHANNEL, { sender: {} });
     expect(callback).not.toHaveBeenCalled();

@@ -1,12 +1,10 @@
 import { EventEmitter } from "node:events";
-import { ChildProcess } from "node:child_process";
 
 /**
  * Abstract base class for all emulator implementations.
- * Provides a unified interface for both RetroArch cores and standalone emulators.
+ * Provides a unified interface for launching and controlling a game.
  */
 export abstract class EmulatorCore extends EventEmitter {
-  protected process: ChildProcess | null = null;
   protected isRunning = false;
   protected romPath: string | null = null;
 
@@ -55,50 +53,19 @@ export abstract class EmulatorCore extends EventEmitter {
   /**
    * Stop the emulator and clean up resources
    */
-  async terminate(): Promise<void> {
-    if (this.process) {
-      return new Promise((resolve) => {
-        if (!this.process) {
-          resolve();
-          return;
-        }
-
-        const timeout = setTimeout(() => {
-          this.process?.kill("SIGKILL");
-          this.cleanup();
-          resolve();
-        }, 5000);
-
-        this.process.once("exit", () => {
-          clearTimeout(timeout);
-          this.cleanup();
-          resolve();
-        });
-
-        this.process.kill("SIGTERM");
-      });
-    }
-  }
+  abstract terminate(): Promise<void>;
 
   /**
    * Check if emulator is currently running
    */
   isActive(): boolean {
-    return this.isRunning && this.process !== null;
-  }
-
-  /**
-   * Get the process ID of the running emulator
-   */
-  getProcessId(): number | undefined {
-    return this.process?.pid;
+    return this.isRunning;
   }
 
   /**
    * Clean up resources after emulator exits
    */
   protected cleanup(): void {
-    this.process = null;
     this.isRunning = false;
     this.emit("terminated");
   }
@@ -108,23 +75,8 @@ export abstract class EmulatorCore extends EventEmitter {
  * Options for launching an emulator
  */
 export interface EmulatorLaunchOptions {
-  /** Path to the core/plugin to use (for multi-core emulators like RetroArch) */
+  /** Path to the libretro core to use */
   corePath?: string;
-
-  /** Working directory for the emulator process */
-  cwd?: string;
-
-  /** Additional command-line arguments */
-  extraArgs?: Array<string>;
-
-  /** Whether to launch in fullscreen mode */
-  fullscreen?: boolean;
-
-  /** Custom window size */
-  windowSize?: {
-    width: number;
-    height: number;
-  };
 }
 
 /**
@@ -140,13 +92,13 @@ export interface EmulatorInfo {
   /** Display name */
   name: string;
 
-  /** Path to the emulator executable */
+  /** Directory the emulator loads its cores from */
   path: string;
 
   /** Systems this emulator supports */
   supportedSystems: Array<string>;
 
-  /** Emulator type (retroarch, mesen, dolphin, etc.) */
+  /** Emulator type (e.g. libretro-native) */
   type: string;
 }
 

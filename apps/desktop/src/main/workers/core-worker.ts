@@ -12,14 +12,15 @@ import { performance } from "node:perf_hooks";
 import type {
   NativeAddon,
   NativeLibretroCore,
-  FramePortMessage,
   WorkerCommand,
   WorkerEvent,
   AVInfo,
 } from "./core-worker-protocol";
 import { filterForwardableLogs, extractSerialFromLog } from "./core-worker-protocol";
+import { DisplayLock } from "./display-lock";
+import { createScreenshotPng, type RgbaFrame } from "./frame-png";
+import { GameWindowPort } from "./game-window-port";
 import { listSaveStates, writeSaveState } from "./save-state-files";
-import type { RgbaFrame } from "./save-state-thumbnail";
 
 // ---------------------------------------------------------------------------
 // State
@@ -30,10 +31,12 @@ let isRunning = false;
 let isPaused = false;
 let serialDetected = false;
 let loopTimer: ReturnType<typeof setTimeout> | null = null;
+let loopImmediate: ReturnType<typeof setImmediate> | null = null;
 
-// Last frame handed to the renderer, kept for save state thumbnails.
+// Last frame handed to the renderer, kept for screenshots and save
+// state thumbnails.
 // getVideoFrame() returns a fresh copy and null once consumed, so the loop
-// stores the reference (no copy) and saves read it from here.
+// stores the reference (no copy) and both read it from here.
 let lastFrame: RgbaFrame | null = null;
 
 // Paths received from main process during init
@@ -55,9 +58,19 @@ let fastForwardAudio = false;
 let consecutiveErrors = 0;
 const MAX_CONSECUTIVE_ERRORS = 5;
 
-// Direct line to the game window for video and audio. Output is dropped until
-// the window has connected, since it has nowhere to draw before that.
-let framePort: Electron.MessagePortMain | null = null;
+// Learns the game window's refresh timing so core frames can run just before
+// each refresh. Recreated for each game, since it depends on the core's rate.
+let displayLock = new DisplayLock(60);
+let lastLockState = "";
+// The refresh the next core frame is scheduled for, when locked.
+let scheduledRefresh: number | undefined;
+const epochNow = () => performance.timeOrigin + performance.now();
+
+// Direct line to the game window: video and audio out, input and refreshes in.
+const gameWindowPort = new GameWindowPort({
+  getCore: () => native,
+  onVsync: (time, late) => displayLock.onVsync(time, late),
+});
 
 // Spin threshold: busy-wait the last N ms of each frame for precise timing
 const SPIN_THRESHOLD_MS = 2;
@@ -177,20 +190,19 @@ function loadState(slot: number): void {
 // Screenshot
 // ---------------------------------------------------------------------------
 
-function takeScreenshot(outputPath?: string): string {
+async function takeScreenshot(outputPath?: string): Promise<string> {
   if (!native) {
     throw new Error("No core loaded");
   }
 
-  const frame = native.getVideoFrame();
-  if (!frame) {
+  if (!lastFrame) {
     throw new Error("No frame available");
   }
 
-  const dir = screenshotDir;
-  fs.mkdirSync(dir, { recursive: true });
-  const filePath = outputPath || path.join(dir, `screenshot-${Date.now()}.raw`);
-  fs.writeFileSync(filePath, Buffer.from(frame.data.buffer));
+  const filePath = outputPath || path.join(screenshotDir, `screenshot-${Date.now()}.png`);
+  const png = await createScreenshotPng(lastFrame);
+  await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+  await fs.promises.writeFile(filePath, png);
   return filePath;
 }
 
@@ -276,6 +288,8 @@ function initialize(command: Extract<WorkerCommand, { action: "init" }>): void {
     targetFps = avInfo.timing.fps || 60;
     sampleRate = avInfo.timing.sampleRate || 44_100;
   }
+  displayLock = new DisplayLock(targetFps);
+  lastLockState = "";
 
   isRunning = true;
   isPaused = false;
@@ -292,21 +306,38 @@ function initialize(command: Extract<WorkerCommand, { action: "init" }>): void {
 // Video and audio output
 // ---------------------------------------------------------------------------
 
-function sendToGameWindow(message: FramePortMessage): void {
-  framePort?.postMessage(message);
-}
-
-function sendVideoFrame(frame: { data: Uint8Array; width: number; height: number }): void {
-  sendToGameWindow({
+function sendVideoFrame(
+  frame: { data: Uint8Array; width: number; height: number },
+  targetTime?: number,
+): void {
+  gameWindowPort.send({
     type: "videoFrame",
     data: frame.data,
     width: frame.width,
     height: frame.height,
+    targetTime,
   });
 }
 
-function sendAudioSamples(samples: Int16Array): void {
-  sendToGameWindow({ type: "audioSamples", samples, sampleRate });
+function sendAudioSamples(samples: Int16Array, rate = sampleRate): void {
+  gameWindowPort.send({ type: "audioSamples", samples, sampleRate: rate });
+}
+
+/** Logs when the display lock engages, changes or drops, for debugging. */
+function reportLockState(now: number): void {
+  const state = displayLock.state(now);
+  const key = state.locked ? `on:${state.refreshesPerFrame}` : "off";
+  if (key === lastLockState) {
+    return;
+  }
+  lastLockState = key;
+  send({
+    type: "log",
+    level: 1,
+    message: state.locked
+      ? `Display lock on: ${state.displayHz.toFixed(2)} Hz, ${state.refreshesPerFrame} refresh(es) per frame`
+      : "Display lock off: using the free-running timer",
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -323,6 +354,10 @@ function startEmulationLoop(): void {
   // buffer underruns periodically causing audible gaps.
   const basePeriod = 1000 / targetFps;
   let nextFrameTime = performance.now() + basePeriod;
+  scheduledRefresh = undefined;
+  // Core frames due in fast-forward but not run yet. Keeps the fraction left
+  // over at speeds like 1.5x, so ticks alternate between 1 and 2 frames.
+  let owedFrames = 0;
 
   /** Drain buffered log messages. Also checks for late serial detection
    *  (some cores like SwanStation log the disc serial during the first
@@ -349,53 +384,68 @@ function startEmulationLoop(): void {
     }
 
     if (speedMultiplier > 1) {
-      // Fast-forward mode: run multiple core frames per tick on a relaxed
-      // timer (~16ms / 60fps). This keeps the event loop responsive so
-      // incoming setSpeed commands aren't starved. Without this, speeds
-      // like 8x produce ~2ms frame periods that cause the loop to spin
-      // synchronously (native.run() takes longer than the deadline),
-      // blocking the message handler indefinitely.
+      // Fast-forward mode: one batch of core frames per normal frame period.
+      // Always go through a timer, even when late, so a core that can't keep
+      // up doesn't starve incoming commands such as setSpeed.
+      const sleepMs = Math.max(0, nextFrameTime - performance.now() - SPIN_THRESHOLD_MS);
       loopTimer = setTimeout(() => {
+        if (!isPaused) {
+          spinUntil(nextFrameTime);
+        }
         batchTick();
-      }, 0);
+      }, sleepMs);
       return;
     }
 
     // Normal (1x) mode: precise hybrid sleep+spin timing
-    const now = performance.now();
-    const remaining = nextFrameTime - now;
-
-    if (remaining <= 0) {
-      // We're already past the deadline — run immediately
-      singleTick();
-    } else if (remaining <= SPIN_THRESHOLD_MS) {
-      // Close enough to deadline — spin-wait for precision
+    const tick = () => {
       spinUntil(nextFrameTime);
       singleTick();
-    } else {
+    };
+    const sleepMs = nextFrameTime - performance.now() - SPIN_THRESHOLD_MS;
+    if (sleepMs > 0) {
       // Sleep for most of the remaining time, then spin the rest
-      const sleepMs = Math.max(0, remaining - SPIN_THRESHOLD_MS);
-      loopTimer = setTimeout(() => {
-        spinUntil(nextFrameTime);
-        singleTick();
-      }, sleepMs);
+      loopTimer = setTimeout(tick, sleepMs);
+    } else {
+      // Too close to the deadline to sleep, or past it. Still return to the
+      // event loop first: calling tick() here would recurse for as long as the
+      // core stays this slow, overflowing the stack and holding up commands,
+      // input and refresh timestamps. A timer would add at least 1 ms. Go
+      // around twice, because a message that arrived during the last frame can
+      // take two passes to be handled, and would otherwise wait another frame.
+      loopImmediate = setImmediate(() => {
+        loopImmediate = setImmediate(tick);
+      });
     }
   };
 
   /**
-   * Fast-forward tick: runs `speedMultiplier` core frames in a batch,
-   * then sends only the last video frame. Scheduled via setTimeout(0)
-   * to yield the event loop between batches.
+   * Fast-forward tick: runs the core frames due since the last tick, about
+   * `speedMultiplier` of them, then sends only the last video frame. Ticks
+   * fire at the core's own frame rate.
    */
   const batchTick = () => {
-    if (!isRunning || isPaused || !native) {
+    if (!isRunning) {
+      return;
+    }
+
+    // As in singleTick, small delays are made up and long ones are dropped.
+    const batchStart = performance.now();
+    nextFrameTime = Math.max(nextFrameTime + basePeriod, batchStart);
+
+    if (isPaused || !native) {
       scheduleNext();
       return;
     }
 
-    const framesToRun = Math.round(speedMultiplier);
+    // Carry over at most one tick's worth of frames, so a core that can't
+    // keep up doesn't build a backlog.
+    owedFrames = Math.min(owedFrames + speedMultiplier, 2 * speedMultiplier);
 
-    for (let i = 0; i < framesToRun; i++) {
+    // Stop after one frame period, so a slow core still yields to commands
+    // and sends video at close to its normal rate.
+    while (owedFrames >= 1 && performance.now() - batchStart < basePeriod) {
+      owedFrames--;
       try {
         native.run();
         consecutiveErrors = 0;
@@ -427,12 +477,11 @@ function startEmulationLoop(): void {
       sendVideoFrame(frame);
     }
 
-    // Optionally send audio during fast-forward (plays at sped-up rate)
-    if (fastForwardAudio) {
-      const audio = native.getAudioBuffer();
-      if (audio && audio.length > 0) {
-        sendAudioSamples(audio);
-      }
+    // Always empty the core's audio buffer. Otherwise fast-forward's leftover
+    // audio plays over the game's when the speed returns to 1x.
+    const audio = native.getAudioBuffer();
+    if (fastForwardAudio && audio && audio.length > 0) {
+      sendAudioSamples(audio);
     }
 
     drainLogs();
@@ -458,7 +507,9 @@ function startEmulationLoop(): void {
       nextFrameTime = now + basePeriod;
     }
 
+    const refreshAt = scheduledRefresh;
     if (!isPaused && native) {
+      const runStart = performance.now();
       try {
         native.run();
         consecutiveErrors = 0;
@@ -486,17 +537,29 @@ function startEmulationLoop(): void {
       const frame = native.getVideoFrame();
       if (frame) {
         lastFrame = frame;
-        sendVideoFrame(frame);
+        sendVideoFrame(frame, refreshAt);
       }
 
-      // Send audio samples (only at 1x speed)
+      // Send audio samples (only at 1x speed). While locked, frames play at
+      // the display's rate, so the samples play at a matching rate.
       const audio = native.getAudioBuffer();
       if (audio && audio.length > 0) {
-        sendAudioSamples(audio);
+        sendAudioSamples(audio, displayLock.audioSampleRate(sampleRate, epochNow()));
       }
 
+      displayLock.recordRunCost(performance.now() - runStart);
       drainLogs();
     }
+
+    // Run the next frame just before a display refresh when the lock applies.
+    const epoch = epochNow();
+    const next =
+      speedMultiplier === 1 ? displayLock.nextRun(performance.timeOrigin + now, epoch) : null;
+    scheduledRefresh = next?.refreshAt;
+    if (next) {
+      nextFrameTime = next.runAt - performance.timeOrigin;
+    }
+    reportLockState(epoch);
 
     scheduleNext();
   };
@@ -516,9 +579,17 @@ function spinUntil(targetTime: number): void {
 
 function stopEmulationLoop(): void {
   isRunning = false;
+  cancelNextTick();
+}
+
+function cancelNextTick(): void {
   if (loopTimer !== null) {
     clearTimeout(loopTimer);
     loopTimer = null;
+  }
+  if (loopImmediate !== null) {
+    clearImmediate(loopImmediate);
+    loopImmediate = null;
   }
 }
 
@@ -552,14 +623,6 @@ function handleMessage(command: WorkerCommand): void {
       native?.reset();
       break;
 
-    case "input":
-      native?.setInputState(command.port, command.id, command.pressed ? 1 : 0);
-      break;
-
-    case "inputAnalog":
-      native?.setInputAnalog(command.port, command.index, command.id, command.value);
-      break;
-
     case "setSpeed": {
       const newMultiplier = Math.max(0.25, Math.min(command.multiplier, 16));
       const wasRunning = isRunning;
@@ -567,10 +630,7 @@ function handleMessage(command: WorkerCommand): void {
       // new speed mode (batch for fast-forward, precise for 1x).
       // stopEmulationLoop sets isRunning=false, so restore it after.
       if (wasRunning) {
-        if (loopTimer !== null) {
-          clearTimeout(loopTimer);
-          loopTimer = null;
-        }
+        cancelNextTick();
       }
       speedMultiplier = newMultiplier;
       send({ type: "speedChanged", multiplier: speedMultiplier });
@@ -625,18 +685,16 @@ function handleMessage(command: WorkerCommand): void {
       break;
 
     case "screenshot":
-      try {
-        const screenshotPath = takeScreenshot(command.outputPath);
-        sendResponse(command.requestId, true, undefined, {
-          path: screenshotPath,
-        });
-      } catch (error) {
-        sendResponse(
-          command.requestId,
-          false,
-          error instanceof Error ? error.message : String(error),
-        );
-      }
+      takeScreenshot(command.outputPath).then(
+        (screenshotPath) =>
+          sendResponse(command.requestId, true, undefined, { path: screenshotPath }),
+        (error: unknown) =>
+          sendResponse(
+            command.requestId,
+            false,
+            error instanceof Error ? error.message : String(error),
+          ),
+      );
       break;
 
     case "cheatReset":
@@ -805,7 +863,7 @@ function handleMessage(command: WorkerCommand): void {
 process.parentPort.on("message", (event: Electron.MessageEvent) => {
   const command = event.data as WorkerCommand;
   if (command.action === "attachFramePort") {
-    framePort = event.ports[0];
+    gameWindowPort.attach(event.ports[0]);
     return;
   }
   handleMessage(command);
