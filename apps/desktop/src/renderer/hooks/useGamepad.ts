@@ -11,7 +11,7 @@ interface UseGamepadOptions {
   gameInput: (port: number, id: number, pressed: boolean) => void;
   /** Function to send analog axis values (sticks/triggers) to the emulation worker. */
   gameInputAnalog?: (port: number, index: number, id: number, value: number) => void;
-  /** Whether gamepad polling is active. Set false when not in native mode. */
+  /** Whether gamepad polling is active. */
   enabled: boolean;
 }
 

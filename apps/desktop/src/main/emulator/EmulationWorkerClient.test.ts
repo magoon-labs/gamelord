@@ -227,20 +227,20 @@ describe("EmulationWorkerClient", () => {
     });
 
     it("screenshot returns the file path", async () => {
-      const screenshotPromise = client.screenshot("/tmp/shot.raw");
+      const screenshotPromise = client.screenshot("/tmp/shot.png");
 
       const lastCall = lastPostedMessage();
       expect(lastCall.action).toBe("screenshot");
-      expect(lastCall.outputPath).toBe("/tmp/shot.raw");
+      expect(lastCall.outputPath).toBe("/tmp/shot.png");
 
       emitWorkerMessage({
         type: "response",
         requestId: lastCall.requestId,
         success: true,
-        data: { path: "/tmp/shot.raw" },
+        data: { path: "/tmp/shot.png" },
       });
 
-      await expect(screenshotPromise).resolves.toBe("/tmp/shot.raw");
+      await expect(screenshotPromise).resolves.toBe("/tmp/shot.png");
     });
 
     it("request times out after 10 seconds", async () => {

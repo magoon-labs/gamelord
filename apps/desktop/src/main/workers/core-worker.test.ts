@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FramePortMessage, WorkerCommand, WorkerEvent } from "./core-worker-protocol";
+import { decodePng } from "./png-test-helpers";
 
 const CORE_FPS = 60.0988;
 const REFRESH_MS = 1000 / 60;
@@ -56,7 +57,7 @@ class FakeCore {
       return null;
     }
     this.hasFrame = false;
-    return { data: new Uint8Array(4), width: 1, height: 1 };
+    return { data: Uint8Array.of(255, 0, 0, 255, 0, 0, 255, 255), width: 2, height: 1 };
   }
   getAudioBuffer() {
     const samples = this.queuedSamples;
@@ -74,7 +75,7 @@ class FakeCore {
   setSaveDirectory = () => undefined;
 }
 
-describe("core worker fast-forward", () => {
+describe("core worker", () => {
   let tempDir: string;
   let timers: Array<Timer>;
   let events: Array<WorkerEvent>;
@@ -265,5 +266,63 @@ describe("core worker fast-forward", () => {
     sendCommand({ action: "setSpeed", multiplier: 2 });
     const { audio, videoFps } = advance(1000);
     expectWithin(audio.length, videoFps, 0.02);
+  });
+
+  describe("screenshots", () => {
+    async function takeScreenshot(outputPath?: string) {
+      sendCommand({ action: "screenshot", requestId: "shot", outputPath });
+      return vi.waitFor(() => {
+        const response = events.find((event) => event.type === "response");
+        if (response?.type !== "response") {
+          throw new Error("No response yet");
+        }
+        return response;
+      });
+    }
+
+    it.each(["playing", "paused"])(
+      "saves the last frame shown as a PNG while %s",
+      async (state) => {
+        advance(100);
+        if (state === "paused") {
+          sendCommand({ action: "pause" });
+          advance(100);
+        }
+        const response = await takeScreenshot();
+
+        expect(response).toMatchObject({ requestId: "shot", success: true });
+        const { path: filePath } = response.data as { path: string };
+        expect(path.dirname(filePath)).toBe(path.join(tempDir, "screenshots"));
+        expect(path.basename(filePath)).toMatch(/^screenshot-\d+\.png$/);
+        expect(decodePng(fs.readFileSync(filePath))).toEqual({
+          width: 2,
+          height: 1,
+          rgb: Uint8Array.of(255, 0, 0, 0, 0, 255),
+        });
+      },
+    );
+
+    it("saves to the requested path", async () => {
+      advance(100);
+      const outputPath = path.join(tempDir, "chosen.png");
+      const response = await takeScreenshot(outputPath);
+
+      expect(response).toMatchObject({ success: true, data: { path: outputPath } });
+      expect(decodePng(fs.readFileSync(outputPath)).width).toBe(2);
+    });
+
+    it("fails with a clear error before the first frame", async () => {
+      expect(await takeScreenshot()).toMatchObject({
+        success: false,
+        error: "No frame available",
+      });
+    });
+
+    it("fails with a clear error when the file can't be written", async () => {
+      advance(100);
+      const response = await takeScreenshot(tempDir);
+      expect(response).toMatchObject({ success: false });
+      expect(response.error).toMatch(/EISDIR/);
+    });
   });
 });

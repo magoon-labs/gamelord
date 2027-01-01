@@ -18,9 +18,9 @@ import type {
 } from "./core-worker-protocol";
 import { filterForwardableLogs, extractSerialFromLog } from "./core-worker-protocol";
 import { DisplayLock } from "./display-lock";
+import { createScreenshotPng, type RgbaFrame } from "./frame-png";
 import { GameWindowPort } from "./game-window-port";
 import { listSaveStates, writeSaveState } from "./save-state-files";
-import type { RgbaFrame } from "./save-state-thumbnail";
 
 // ---------------------------------------------------------------------------
 // State
@@ -32,9 +32,10 @@ let isPaused = false;
 let serialDetected = false;
 let loopTimer: ReturnType<typeof setTimeout> | null = null;
 
-// Last frame handed to the renderer, kept for save state thumbnails.
+// Last frame handed to the renderer, kept for screenshots and save
+// state thumbnails.
 // getVideoFrame() returns a fresh copy and null once consumed, so the loop
-// stores the reference (no copy) and saves read it from here.
+// stores the reference (no copy) and both read it from here.
 let lastFrame: RgbaFrame | null = null;
 
 // Paths received from main process during init
@@ -188,20 +189,19 @@ function loadState(slot: number): void {
 // Screenshot
 // ---------------------------------------------------------------------------
 
-function takeScreenshot(outputPath?: string): string {
+async function takeScreenshot(outputPath?: string): Promise<string> {
   if (!native) {
     throw new Error("No core loaded");
   }
 
-  const frame = native.getVideoFrame();
-  if (!frame) {
+  if (!lastFrame) {
     throw new Error("No frame available");
   }
 
-  const dir = screenshotDir;
-  fs.mkdirSync(dir, { recursive: true });
-  const filePath = outputPath || path.join(dir, `screenshot-${Date.now()}.raw`);
-  fs.writeFileSync(filePath, Buffer.from(frame.data.buffer));
+  const filePath = outputPath || path.join(screenshotDir, `screenshot-${Date.now()}.png`);
+  const png = await createScreenshotPng(lastFrame);
+  await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+  await fs.promises.writeFile(filePath, png);
   return filePath;
 }
 
@@ -677,18 +677,16 @@ function handleMessage(command: WorkerCommand): void {
       break;
 
     case "screenshot":
-      try {
-        const screenshotPath = takeScreenshot(command.outputPath);
-        sendResponse(command.requestId, true, undefined, {
-          path: screenshotPath,
-        });
-      } catch (error) {
-        sendResponse(
-          command.requestId,
-          false,
-          error instanceof Error ? error.message : String(error),
-        );
-      }
+      takeScreenshot(command.outputPath).then(
+        (screenshotPath) =>
+          sendResponse(command.requestId, true, undefined, { path: screenshotPath }),
+        (error: unknown) =>
+          sendResponse(
+            command.requestId,
+            false,
+            error instanceof Error ? error.message : String(error),
+          ),
+      );
       break;
 
     case "cheatReset":
