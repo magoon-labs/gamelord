@@ -46,13 +46,21 @@ interface CoreDownloadProgress {
 }
 
 export const LibraryView: React.FC<{
-  onPlayGame: (game: Game, cardRect?: DOMRect) => void;
+  onPlayGame: (game: Game) => void;
   getMenuItems?: (game: Game) => Array<GameCardMenuItem>;
   /** ID of a game currently being launched. Shows shimmer on that card and disables others. */
   launchingGameId?: string | null;
+  /** ID of the game whose cover art is flying to its window. */
+  airborneGameId?: string | null;
   /** Extra actions to show in the command palette (e.g. theme toggles from parent). */
   commandPaletteActions?: Array<CommandAction>;
-}> = ({ onPlayGame, getMenuItems, launchingGameId, commandPaletteActions = [] }) => {
+}> = ({
+  onPlayGame,
+  getMenuItems,
+  launchingGameId,
+  airborneGameId,
+  commandPaletteActions = [],
+}) => {
   const api = (window as unknown as { gamelord: GamelordAPI }).gamelord;
   const { play: playSfx } = useSfx();
   const playSfxRef = useRef(playSfx);
@@ -591,8 +599,8 @@ export const LibraryView: React.FC<{
   const idToGame = useMemo(() => new Map(games.map((g) => [g.id, g])), [games]);
 
   /** Delegate to the parent's onPlayGame so App.tsx can handle core selection. */
-  const handlePlayUiGame = (uiGame: UiGame, cardRect?: DOMRect) => {
-    onPlayGame(uiGame, cardRect);
+  const handlePlayUiGame = (uiGame: UiGame) => {
+    onPlayGame(uiGame);
   };
 
   const handleGameOptions = (game: AppGame) => {
@@ -942,13 +950,12 @@ export const LibraryView: React.FC<{
         {filteredGames.length > 0 ? (
           <GameLibrary
             games={uiGames}
-            onPlayGame={(g, cardRect) => {
-              void handlePlayUiGame(g, cardRect);
-            }}
+            onPlayGame={handlePlayUiGame}
             onGameOptions={handleUiGameOptions}
             getMenuItems={getMenuItems}
             onToggleFavorite={handleToggleFavorite}
             artworkSyncStore={artworkSyncStore}
+            airborneGameId={airborneGameId}
             launchingGameId={launchingGameId}
             scrollContainerRef={scrollContainerRef}
             scrollKey={selectedSystem ?? "all"}

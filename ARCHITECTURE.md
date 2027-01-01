@@ -21,6 +21,7 @@ apps/desktop/native/src/
 
 apps/desktop/src/main/
 ├── GameWindowManager.ts      - Game window lifecycle, frame/audio forwarding to renderer
+├── launchFlight.ts           - Short-lived window that flies cover art from the library to the game window
 ├── emulator/
 │   ├── EmulatorCore.ts       - Abstract base class
 │   ├── LibretroNativeCore.ts - Path validation & config for native mode

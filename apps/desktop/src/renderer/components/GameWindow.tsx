@@ -47,11 +47,12 @@ import type {
 } from "../../main/workers/core-worker-protocol";
 import { audioPlaybackRate } from "../lib/audio/playbackRate";
 import { FrameQueueDrain } from "../lib/frame-queue-drain";
+import { isBlackFrame } from "../lib/isBlackFrame";
 import { GameInput } from "../lib/input/game-input";
 import { GAME_FRAME_PORT_MESSAGE } from "../../types/gameFramePort";
 import { DevBranchBadge } from "./DevBranchBadge";
 import { EmulationErrorDialog } from "./EmulationErrorDialog";
-import { PowerAnimation } from "./animations";
+import { PowerOffAnimation, PowerOnAnimation } from "./animations";
 import { getDisplayType } from "../../types/displayType";
 import { useGamepad } from "../hooks/useGamepad";
 import { useKeyboardInput } from "../hooks/useKeyboardInput";
@@ -115,7 +116,8 @@ export const GameWindow: React.FC = () => {
     return mode === "on" || (mode === "auto" && isHdrCapable());
   });
   const [hdrFlash, setHdrFlash] = useState<string | null>(null);
-  const [isPoweringOn, setIsPoweringOn] = useState(false);
+  // The launch art covers the game until the window is revealed and powers on.
+  const [launchPhase, setLaunchPhase] = useState<"covered" | "powering-on" | "done">("covered");
   const [isPoweringOff, setIsPoweringOff] = useState(false);
   const [emulationError, setEmulationError] = useState<string | null>(null);
   const [speedMultiplier, setSpeedMultiplier] = useState(1);
@@ -171,12 +173,12 @@ export const GameWindow: React.FC = () => {
   }, [showControlsHint, dismissingControlsHint, dismissControlsHint]);
 
   // Memoize power animation callbacks so they have stable references.
-  // CRTAnimation's useEffect depends on `onComplete` — an inline arrow
+  // The power animations' effects depend on `onComplete` — an inline arrow
   // function would create a new reference on every parent re-render,
   // restarting the animation's timers each time GameWindow re-renders
   // (e.g., when game:loaded, game:mode, or game:av-info events arrive
   // and trigger state updates during the power-on sequence).
-  const handlePowerOnComplete = useCallback(() => setIsPoweringOn(false), []);
+  const handlePowerOnComplete = useCallback(() => setLaunchPhase("done"), []);
   const handlePowerOffComplete = useCallback(() => api.gameWindow.readyToClose(), [api]);
 
   // -------------------------------------------------------------------------
@@ -313,9 +315,11 @@ export const GameWindow: React.FC = () => {
   const audioNextTimeRef = useRef(0);
   const gainNodeRef = useRef<GainNode | null>(null);
   const pendingFrameRef = useRef<VideoFrame | null>(null);
+  /** The newest frame, drawn or not. */
+  const latestFrameRef = useRef<VideoFrame | null>(null);
   // A frame meant for a display refresh was replaced before it was drawn.
   const missedRefreshRef = useRef(false);
-  /** Gate: don't render frames until the boot animation overlay is in place. */
+  /** Gate: don't render frames until the cover is in place and the game's size is known. */
   const bootReadyRef = useRef(false);
   const rafIdRef = useRef<number>(0);
   const lastFrameTimeRef = useRef(0);
@@ -484,12 +488,10 @@ export const GameWindow: React.FC = () => {
       void api.emulation.setFastForwardAudio(ffAudio);
     });
 
-    // Sent by the main process after the hero transition animation completes
-    // (or immediately if there is no hero transition).
+    // Sent by the main process once the cover has painted and any art flight
+    // has landed on it.
     api.on("game:ready-for-boot", () => {
-      bootReadyRef.current = true;
-      setIsPoweringOn(true);
-      playSfxRef.current("powerOn");
+      setLaunchPhase("powering-on");
     });
 
     api.on("game:mode", (raw: unknown) => {
@@ -565,17 +567,19 @@ export const GameWindow: React.FC = () => {
           ? 4 / 3
           : avInfo.geometry.baseWidth / avInfo.geometry.baseHeight;
       setGameAspectRatio(coreAR > 0 ? coreAR : fallbackAR);
+      bootReadyRef.current = true;
     });
 
     const handleVideoFrame = (frameData: VideoFrame) => {
       // Buffer the frame immediately so the latest state is always available,
-      // but don't initialize the renderer or draw until the boot animation
-      // overlay is in place. This prevents the game content from flashing
-      // before the CRT/LCD power-on animation starts.
+      // but don't initialize the renderer or draw until the launch cover is in
+      // place. This prevents the game content from flashing before the
+      // CRT/LCD power-on animation starts.
       if (pendingFrameRef.current?.targetTime !== undefined && rendererRef.current) {
         missedRefreshRef.current = true;
       }
       pendingFrameRef.current = frameData;
+      latestFrameRef.current = frameData;
 
       const canvas = canvasRef.current;
       if (!canvas || !bootReadyRef.current) {
@@ -1010,7 +1014,7 @@ export const GameWindow: React.FC = () => {
   // (since Electron drag regions swallow onMouseEnter/Leave events).
   const handleMouseMove = useCallback(
     (event: React.MouseEvent) => {
-      if (mode !== "native" || isPoweringOn || isPoweringOff) {
+      if (mode !== "native" || launchPhase !== "done" || isPoweringOff) {
         return;
       }
 
@@ -1039,7 +1043,7 @@ export const GameWindow: React.FC = () => {
       setShowControls(true);
       scheduleHide();
     },
-    [mode, isPoweringOn, isPoweringOff, scheduleHide, isPointInElement],
+    [mode, launchPhase, isPoweringOff, scheduleHide, isPointInElement],
   );
 
   const handleMouseLeave = useCallback(
@@ -1084,21 +1088,23 @@ export const GameWindow: React.FC = () => {
       onMouseLeave={handleMouseLeave}
     >
       {/* Power-on animation (system-specific) */}
-      {isNative && isPoweringOn && (
-        <PowerAnimation
+      {isNative && launchPhase !== "done" && (
+        <PowerOnAnimation
           displayType={displayType}
-          direction="on"
+          coverArt={game.coverArt}
+          title={game.title}
+          reducedMotion={api.prefersReducedMotion}
+          started={launchPhase === "powering-on"}
+          onCoverPainted={api.notifyLaunchCoverPainted}
+          isPictureBlack={() => isBlackFrame(latestFrameRef.current)}
+          onIgnite={() => playSfxRef.current("powerOn")}
           onComplete={handlePowerOnComplete}
         />
       )}
 
       {/* Power-off / shutdown animation (system-specific) */}
       {isNative && isPoweringOff && (
-        <PowerAnimation
-          displayType={displayType}
-          direction="off"
-          onComplete={handlePowerOffComplete}
-        />
+        <PowerOffAnimation displayType={displayType} onComplete={handlePowerOffComplete} />
       )}
 
       {/* Canvas container for native mode rendering */}
