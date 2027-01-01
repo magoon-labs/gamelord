@@ -88,7 +88,6 @@ export const GameWindow: React.FC = () => {
   const [showControls, setShowControls] = useState(false);
   const [selectedSlot, setSelectedSlot] = useState(0);
   const [saveStatesSupported, setSaveStatesSupported] = useState(true);
-  const [mode, setMode] = useState<"overlay" | "native">("native");
   const [volume, setVolume] = useState(() => {
     const saved = localStorage.getItem("gamelord:volume");
     return saved !== null ? Number.parseFloat(saved) : 0.5;
@@ -174,7 +173,7 @@ export const GameWindow: React.FC = () => {
   // CRTAnimation's useEffect depends on `onComplete` — an inline arrow
   // function would create a new reference on every parent re-render,
   // restarting the animation's timers each time GameWindow re-renders
-  // (e.g., when game:loaded, game:mode, or game:av-info events arrive
+  // (e.g., when game:loaded or game:av-info events arrive
   // and trigger state updates during the power-on sequence).
   const handlePowerOnComplete = useCallback(() => setIsPoweringOn(false), []);
   const handlePowerOffComplete = useCallback(() => api.gameWindow.readyToClose(), [api]);
@@ -332,7 +331,7 @@ export const GameWindow: React.FC = () => {
   const { connectedCount: connectedGamepads } = useGamepad({
     gameInput: gameInput.sendButton,
     gameInputAnalog: gameInput.sendAnalog,
-    enabled: mode === "native",
+    enabled: true,
   });
 
   // Ref to the latest updateCanvasSize — allows the IPC effect to call
@@ -456,8 +455,6 @@ export const GameWindow: React.FC = () => {
     // multiple callbacks — causing audio to play 2-3x simultaneously
     // and animations to replay.
     api.removeAllListeners("game:loaded");
-    api.removeAllListeners("game:mode");
-    api.removeAllListeners("overlay:show-controls");
     api.removeAllListeners("emulator:paused");
     api.removeAllListeners("emulator:resumed");
     api.removeAllListeners("game:av-info");
@@ -492,17 +489,8 @@ export const GameWindow: React.FC = () => {
       playSfxRef.current("powerOn");
     });
 
-    api.on("game:mode", (raw: unknown) => {
-      setMode(raw as "overlay" | "native");
-      // Controls start hidden; user reveals them by moving mouse
-    });
-
     api.on("game:save-states-supported", (raw: unknown) => {
       setSaveStatesSupported(raw as boolean);
-    });
-
-    api.on("overlay:show-controls", (raw: unknown) => {
-      setShowControls(raw as boolean);
     });
 
     api.on("emulator:paused", () => setIsPaused(true));
@@ -682,8 +670,6 @@ export const GameWindow: React.FC = () => {
       window.removeEventListener("message", handleWindowMessage);
       framePort?.close();
       api.removeAllListeners("game:loaded");
-      api.removeAllListeners("game:mode");
-      api.removeAllListeners("overlay:show-controls");
       api.removeAllListeners("emulator:paused");
       api.removeAllListeners("emulator:resumed");
       api.removeAllListeners("game:av-info");
@@ -772,13 +758,10 @@ export const GameWindow: React.FC = () => {
 
   // Sync traffic light visibility with controls overlay (hide during shutdown)
   useEffect(() => {
-    if (mode === "native") {
-      api.gameWindow.setTrafficLightVisible(showControls && !isPoweringOff);
-    }
-  }, [showControls, isPoweringOff, mode, api]);
+    api.gameWindow.setTrafficLightVisible(showControls && !isPoweringOff);
+  }, [showControls, isPoweringOff, api]);
 
-  // Keyboard input for native mode
-  useKeyboardInput({ gameInput: gameInput.sendButton, enabled: mode === "native" });
+  useKeyboardInput({ gameInput: gameInput.sendButton, enabled: true });
 
   const handlePauseResume = async () => {
     try {
@@ -854,7 +837,7 @@ export const GameWindow: React.FC = () => {
     await handleSetSpeed(nextSpeed);
   };
 
-  // Keyboard shortcuts (overlay mode or general)
+  // Keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
@@ -1010,7 +993,7 @@ export const GameWindow: React.FC = () => {
   // (since Electron drag regions swallow onMouseEnter/Leave events).
   const handleMouseMove = useCallback(
     (event: React.MouseEvent) => {
-      if (mode !== "native" || isPoweringOn || isPoweringOff) {
+      if (isPoweringOn || isPoweringOff) {
         return;
       }
 
@@ -1039,52 +1022,45 @@ export const GameWindow: React.FC = () => {
       setShowControls(true);
       scheduleHide();
     },
-    [mode, isPoweringOn, isPoweringOff, scheduleHide, isPointInElement],
+    [isPoweringOn, isPoweringOff, scheduleHide, isPointInElement],
   );
 
-  const handleMouseLeave = useCallback(
-    (event: React.MouseEvent) => {
-      if (mode !== "native") {
-        return;
-      }
-      // Only hide when the cursor truly left the window. In Electron's
-      // frameless window the root div spans the full viewport, so check
-      // whether the leave coordinates are outside the visible area.
-      // Use <= 0 / >= dimension to catch the exact window edge (the
-      // original > 0 / < dimension missed cursors resting on the border).
-      const { clientX, clientY } = event;
-      const { innerWidth, innerHeight } = window;
-      if (clientX > 0 && clientX < innerWidth && clientY > 0 && clientY < innerHeight) {
-        return;
-      }
-      if (hideTimeoutRef.current) {
-        clearTimeout(hideTimeoutRef.current);
-      }
-      isOverControlsRef.current = false;
-      setShowControls(false);
-      setShowSpeedMenu(false);
-      setShowShaderMenu(false);
-      setShowSettingsMenu(false);
-    },
-    [mode],
-  );
+  const handleMouseLeave = useCallback((event: React.MouseEvent) => {
+    // Only hide when the cursor truly left the window. In Electron's
+    // frameless window the root div spans the full viewport, so check
+    // whether the leave coordinates are outside the visible area.
+    // Use <= 0 / >= dimension to catch the exact window edge (the
+    // original > 0 / < dimension missed cursors resting on the border).
+    const { clientX, clientY } = event;
+    const { innerWidth, innerHeight } = window;
+    if (clientX > 0 && clientX < innerWidth && clientY > 0 && clientY < innerHeight) {
+      return;
+    }
+    if (hideTimeoutRef.current) {
+      clearTimeout(hideTimeoutRef.current);
+    }
+    isOverControlsRef.current = false;
+    setShowControls(false);
+    setShowSpeedMenu(false);
+    setShowShaderMenu(false);
+    setShowSettingsMenu(false);
+  }, []);
 
   if (!game) {
     return null;
   }
 
-  const isNative = mode === "native";
   const displayType = getDisplayType(game.systemId);
 
   return (
     <div
-      className={`relative h-screen overflow-hidden ${isNative ? "bg-black" : "bg-transparent"}`}
-      style={{ cursor: isNative && !showControls ? "none" : undefined }}
+      className="relative h-screen overflow-hidden bg-black"
+      style={{ cursor: !showControls ? "none" : undefined }}
       onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
     >
       {/* Power-on animation (system-specific) */}
-      {isNative && isPoweringOn && (
+      {isPoweringOn && (
         <PowerAnimation
           displayType={displayType}
           direction="on"
@@ -1093,7 +1069,7 @@ export const GameWindow: React.FC = () => {
       )}
 
       {/* Power-off / shutdown animation (system-specific) */}
-      {isNative && isPoweringOff && (
+      {isPoweringOff && (
         <PowerAnimation
           displayType={displayType}
           direction="off"
@@ -1101,22 +1077,20 @@ export const GameWindow: React.FC = () => {
         />
       )}
 
-      {/* Canvas container for native mode rendering */}
-      {isNative && (
-        <div ref={containerRef} className="absolute inset-0 flex items-center justify-center">
-          <canvas
-            ref={canvasRef}
-            style={{
-              imageRendering: shader === "default" ? "pixelated" : "auto",
-            }}
-            width={256}
-            height={240}
-          />
-        </div>
-      )}
+      {/* Canvas container */}
+      <div ref={containerRef} className="absolute inset-0 flex items-center justify-center">
+        <canvas
+          ref={canvasRef}
+          style={{
+            imageRendering: shader === "default" ? "pixelated" : "auto",
+          }}
+          width={256}
+          height={240}
+        />
+      </div>
 
       {/* FPS overlay */}
-      {isNative && showFps && (
+      {showFps && (
         <div className="absolute top-2 left-2 z-40 px-2 py-1 bg-black/60 rounded text-xs font-mono text-green-400 pointer-events-none select-none">
           {fps} FPS{rendererRef.current?.isHdrActive ? " · HDR" : ""}
         </div>
@@ -1132,7 +1106,7 @@ export const GameWindow: React.FC = () => {
       {/* Persistent drag region — always allows window dragging from the top
           edge, even when the visible controls overlay is hidden. Sits below the
           controls (z-40) so it doesn't intercept clicks on visible buttons. */}
-      {isNative && !isPoweringOff && (
+      {!isPoweringOff && (
         <div
           className="absolute top-0 left-0 right-0 h-8 z-40"
           style={{ WebkitAppRegion: "drag", cursor: "default" } as React.CSSProperties}

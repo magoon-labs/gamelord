@@ -182,7 +182,6 @@ export interface GamelordAPI {
     maximize: () => void;
     close: () => void;
     toggleFullscreen: () => void;
-    setClickThrough: (value: boolean) => void;
     setTrafficLightVisible: (visible: boolean) => void;
     readyToClose: () => void;
   };

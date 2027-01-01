@@ -23,9 +23,8 @@ apps/desktop/src/main/
 ├── GameWindowManager.ts      - Game window lifecycle, frame/audio forwarding to renderer
 ├── emulator/
 │   ├── EmulatorCore.ts       - Abstract base class
-│   ├── LibretroNativeCore.ts - Path validation & config for native mode
+│   ├── LibretroNativeCore.ts - Path validation & config for the worker
 │   ├── EmulationWorkerClient.ts - Spawns & communicates with utility process worker
-│   ├── RetroArchCore.ts      - Legacy RetroArch process mode (overlay)
 │   └── EmulatorManager.ts    - Core selection & orchestration
 ├── workers/
 │   ├── core-worker.ts        - Utility process: emulation loop, native addon, frame pacing
