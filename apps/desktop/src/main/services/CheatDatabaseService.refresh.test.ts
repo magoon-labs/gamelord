@@ -396,6 +396,18 @@ describe("CheatDatabaseService refresh", () => {
     expect(nesCheats(service)).toEqual(["Old"]);
   });
 
+  it("clears leftover work folders even when nothing is due for a refresh", async () => {
+    serveAll("New");
+    await createService().ensureDatabase();
+    writeFiles(cheatsDir(), { ".refresh-libretro-abc123/staged/partial.cht": "partial" });
+    const service = createService();
+
+    await service.ensureDatabase();
+
+    await expectNoLeftovers();
+    expect(nesCheats(service)).toEqual(["New"]);
+  });
+
   it("clears archives that older versions left behind", async () => {
     await installOldDatabase();
     writeFiles(cheatsDir(), { "libretro-database.tar.gz": "partial" });
