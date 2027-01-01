@@ -47,6 +47,7 @@ import type {
 } from "../../main/workers/core-worker-protocol";
 import { audioPlaybackRate } from "../lib/audio/playbackRate";
 import { FrameQueueDrain } from "../lib/frame-queue-drain";
+import { isBlackFrame } from "../lib/isBlackFrame";
 import { GameInput } from "../lib/input/game-input";
 import { GAME_FRAME_PORT_MESSAGE } from "../../types/gameFramePort";
 import { DevBranchBadge } from "./DevBranchBadge";
@@ -314,6 +315,8 @@ export const GameWindow: React.FC = () => {
   const audioNextTimeRef = useRef(0);
   const gainNodeRef = useRef<GainNode | null>(null);
   const pendingFrameRef = useRef<VideoFrame | null>(null);
+  /** The newest frame, drawn or not. */
+  const latestFrameRef = useRef<VideoFrame | null>(null);
   // A frame meant for a display refresh was replaced before it was drawn.
   const missedRefreshRef = useRef(false);
   /** Gate: don't render frames until the cover is in place and the game's size is known. */
@@ -485,8 +488,8 @@ export const GameWindow: React.FC = () => {
       void api.emulation.setFastForwardAudio(ffAudio);
     });
 
-    // Sent by the main process after the hero transition animation completes
-    // (or immediately if there is no hero transition).
+    // Sent by the main process once the cover has painted and any art flight
+    // has landed on it.
     api.on("game:ready-for-boot", () => {
       setLaunchPhase("powering-on");
     });
@@ -576,6 +579,7 @@ export const GameWindow: React.FC = () => {
         missedRefreshRef.current = true;
       }
       pendingFrameRef.current = frameData;
+      latestFrameRef.current = frameData;
 
       const canvas = canvasRef.current;
       if (!canvas || !bootReadyRef.current) {
@@ -1092,6 +1096,7 @@ export const GameWindow: React.FC = () => {
           reducedMotion={api.prefersReducedMotion}
           started={launchPhase === "powering-on"}
           onCoverPainted={api.notifyLaunchCoverPainted}
+          isPictureBlack={() => isBlackFrame(latestFrameRef.current)}
           onIgnite={() => playSfxRef.current("powerOn")}
           onComplete={handlePowerOnComplete}
         />

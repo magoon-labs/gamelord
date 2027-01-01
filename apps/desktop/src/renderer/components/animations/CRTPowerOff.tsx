@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from "react";
 
 interface CRTPowerOffProps {
-  /** Total duration of the animation in ms. */
-  duration?: number;
   /** Called when the animation completes. */
   onComplete: () => void;
 }
+
+/** Total duration in ms. */
+const DURATION = 500;
 
 type PowerOffPhase = "shrink" | "line" | "dot" | "black" | "done";
 
@@ -13,15 +14,15 @@ type PowerOffPhase = "shrink" | "line" | "dot" | "black" | "done";
  * CRT television power-off: the screen collapses to a bright horizontal line,
  * the line shrinks to a glowing dot, then fades to black.
  */
-export const CRTPowerOff: React.FC<CRTPowerOffProps> = ({ duration = 500, onComplete }) => {
+export const CRTPowerOff: React.FC<CRTPowerOffProps> = ({ onComplete }) => {
   const [phase, setPhase] = useState<PowerOffPhase>("shrink");
 
   useEffect(() => {
     const timings = {
-      black: duration * 0.2,
-      dot: duration * 0.2,
-      line: duration * 0.25,
-      shrink: duration * 0.35,
+      black: DURATION * 0.2,
+      dot: DURATION * 0.2,
+      line: DURATION * 0.25,
+      shrink: DURATION * 0.35,
     };
 
     const lineTimer = setTimeout(() => setPhase("line"), timings.shrink);
@@ -33,7 +34,7 @@ export const CRTPowerOff: React.FC<CRTPowerOffProps> = ({ duration = 500, onComp
     const doneTimer = setTimeout(() => {
       setPhase("done");
       onComplete();
-    }, duration);
+    }, DURATION);
 
     return () => {
       clearTimeout(lineTimer);
@@ -41,7 +42,7 @@ export const CRTPowerOff: React.FC<CRTPowerOffProps> = ({ duration = 500, onComp
       clearTimeout(blackTimer);
       clearTimeout(doneTimer);
     };
-  }, [duration, onComplete]);
+  }, [onComplete]);
 
   return (
     <div className="absolute inset-0 z-[100] pointer-events-none overflow-hidden">
@@ -56,7 +57,7 @@ export const CRTPowerOff: React.FC<CRTPowerOffProps> = ({ duration = 500, onComp
           <div
             className="relative overflow-hidden"
             style={{
-              animation: `crt-screen-shrink ${duration * 0.35}ms ease-in forwards`,
+              animation: `crt-screen-shrink ${DURATION * 0.35}ms ease-in forwards`,
             }}
           >
             {/* Phosphor glow intensifies as screen collapses */}
@@ -86,7 +87,7 @@ export const CRTPowerOff: React.FC<CRTPowerOffProps> = ({ duration = 500, onComp
           <div
             className="h-[2px] bg-white"
             style={{
-              animation: `crt-line-collapse ${duration * 0.25}ms ease-in forwards`,
+              animation: `crt-line-collapse ${DURATION * 0.25}ms ease-in forwards`,
               boxShadow:
                 "0 0 15px 4px rgba(255, 255, 255, 0.7), 0 0 30px 8px rgba(100, 200, 255, 0.4)",
             }}
@@ -100,7 +101,7 @@ export const CRTPowerOff: React.FC<CRTPowerOffProps> = ({ duration = 500, onComp
           <div
             className="rounded-full bg-white"
             style={{
-              animation: `crt-dot-fade ${duration * 0.2}ms ease-out forwards`,
+              animation: `crt-dot-fade ${DURATION * 0.2}ms ease-out forwards`,
               boxShadow:
                 "0 0 20px 10px rgba(255, 255, 255, 0.6), 0 0 40px 20px rgba(100, 200, 255, 0.3)",
               height: 6,

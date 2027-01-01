@@ -8,6 +8,7 @@ interface PowerOnAnimationProps {
   coverArt?: string;
   /** The display technology of the original hardware. */
   displayType: DisplayType;
+  isPictureBlack: () => boolean;
   onComplete: () => void;
   onCoverPainted: () => void;
   /** The screen comes to life: when the power-on sound should play. */

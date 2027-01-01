@@ -6,7 +6,7 @@ export const GAME_RENDERER_READY_CHANNEL = "game:renderer-ready";
 export const GAME_COVER_PAINTED_CHANNEL = "game:cover-painted";
 
 interface GameWindowStartupOptions {
-  hasHeroTransition: boolean;
+  hasFlight: boolean;
   /** Send the startup state. Runs on every renderer load, so reloads recover. */
   sendInitialState: () => void;
   /** Show the window and power on. Needs the cover painted and any art flight landed. */
@@ -21,15 +21,15 @@ interface GameWindowStartupOptions {
  * sent until the renderer reports that it's listening.
  */
 export function createGameWindowStartup({
-  hasHeroTransition,
+  hasFlight,
   sendInitialState,
   startBoot,
 }: GameWindowStartupOptions) {
   let coverPainted = false;
-  let heroFinished = !hasHeroTransition;
+  let flightEnded = !hasFlight;
 
   const startBootIfReady = () => {
-    if (coverPainted && heroFinished) {
+    if (coverPainted && flightEnded) {
       coverPainted = false;
       startBoot();
     }
@@ -43,27 +43,27 @@ export function createGameWindowStartup({
       coverPainted = true;
       startBootIfReady();
     },
-    handleHeroFinished() {
-      heroFinished = true;
+    handleFlightEnded() {
+      flightEnded = true;
       startBootIfReady();
     },
   };
 }
 
-/** Calls `callback` each time this window's renderer sends `channel`. */
-export function onGameRendererMessage(
-  gameWindow: BrowserWindow,
+/** Calls `callback` each time this window's renderer sends `channel`, until the window closes. */
+export function onRendererMessage(
+  window: BrowserWindow,
   channel: string,
   callback: () => void,
 ): void {
-  const { webContents } = gameWindow;
+  const { webContents } = window;
   const listener = (event: IpcMainEvent) => {
     if (event.sender === webContents) {
       callback();
     }
   };
   ipcMain.on(channel, listener);
-  gameWindow.once("closed", () => {
+  window.once("closed", () => {
     ipcMain.removeListener(channel, listener);
   });
 }

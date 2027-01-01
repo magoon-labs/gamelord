@@ -11,7 +11,7 @@ import {
   createGameWindowStartup,
   GAME_COVER_PAINTED_CHANNEL,
   GAME_RENDERER_READY_CHANNEL,
-  onGameRendererMessage,
+  onRendererMessage,
 } from "./gameWindowStartup";
 import path from "node:path";
 import { EventEmitter } from "node:events";
@@ -23,7 +23,7 @@ import type { EmulationWorkerClient } from "./emulator/EmulationWorkerClient";
 import type { AVInfo } from "./workers/core-worker-protocol";
 import { animateWindowClose } from "./windowCloseAnimation";
 import { REDUCED_MOTION_ARG } from "../types/launchFlight";
-import { isSameDisplay, LaunchFlight } from "./launchFlight";
+import { LaunchFlight } from "./launchFlight";
 import { manageWindowState, saveWindowStateNow, type WindowStateConfig } from "./utils/windowState";
 import { gameWindowLog } from "./logger";
 import { sentryRendererArguments } from "./sentry";
@@ -37,6 +37,8 @@ export type GameWindowMode = "overlay" | "native";
 
 /** Time for the revealed game window to reach the screen before the art above it goes away. */
 const HANDOVER_MS = 50;
+/** How long to wait for the game window to draw its cover before showing it anyway. */
+const COVER_TIMEOUT_MS = 5000;
 
 /** Max time to wait for the renderer's shutdown animation + OS window fade before force-closing. */
 const SHUTDOWN_ANIMATION_TIMEOUT = 2000;
@@ -48,8 +50,6 @@ export class GameWindowManager extends EventEmitter {
   private trackingIntervals = new Map<string, ReturnType<typeof setInterval>>();
   private frameIntervals = new Map<string, ReturnType<typeof setInterval>>();
   private readonly preloadPath: string;
-  /** Loading in the background for the launch in progress. */
-  private pendingFlight: LaunchFlight | null = null;
   /** Windows that have completed their shutdown animation and are ready to be destroyed. */
   private readyToCloseWindows = new Set<number>();
   /** Safety timeout handles so we can clear them on cleanup. */
@@ -61,18 +61,12 @@ export class GameWindowManager extends EventEmitter {
     this.setupIpcHandlers();
   }
 
-  /** Start loading the cover art flight, so it's ready by the time the core is. */
-  prepareLaunchFlight(): void {
-    this.cancelLaunchFlight();
-    if (!prefersReducedMotion()) {
-      this.pendingFlight = new LaunchFlight(this.preloadPath);
-    }
-  }
-
-  /** Drop a prepared flight that no game window used. */
-  cancelLaunchFlight(): void {
-    this.pendingFlight?.destroy();
-    this.pendingFlight = null;
+  /**
+   * Start loading the cover art flight, so it's ready by the time the core is.
+   * The caller must destroy it if no game window takes it over.
+   */
+  prepareLaunchFlight(library: BrowserWindow, game: Game): LaunchFlight | null {
+    return prefersReducedMotion() ? null : new LaunchFlight(library, game, this.preloadPath);
   }
 
   /**
@@ -88,11 +82,10 @@ export class GameWindowManager extends EventEmitter {
     workerClient: EmulationWorkerClient,
     avInfo: AVInfo,
     shouldResume = false,
-    cardScreenBounds?: { x: number; y: number; width: number; height: number },
     discInfo?: { paths: Array<string>; initialIndex: number; missingIndices?: Array<number> },
     saveStatesSupported = true,
-    /** Called with true once the art has left its card, then false when it's gone. */
-    onAirborneChange?: (airborne: boolean) => void,
+    /** Flies the cover art to the window. This window destroys it when it's done. */
+    flight?: LaunchFlight | null,
   ): BrowserWindow {
     const existingWindow = this.gameWindows.get(game.id);
     if (existingWindow && !existingWindow.isDestroyed()) {
@@ -174,25 +167,31 @@ export class GameWindowManager extends EventEmitter {
     // Must come after setAspectRatio so subsequent user resizes stay correct.
     const { isFullScreen } = manageWindowState(gameWindow, gameWindowConfig);
 
-    // Fly the cover art to where the window will appear, while it loads.
-    const finalBounds = gameWindow.getBounds();
-    let flight: LaunchFlight | null = null;
-    if (cardScreenBounds && !isFullScreen && isSameDisplay(cardScreenBounds, finalBounds)) {
-      flight = this.pendingFlight;
-      this.pendingFlight = null;
-    }
-    const endFlight = () => {
-      flight?.destroy();
-      flight = null;
-      onAirborneChange?.(false);
-    };
+    const endFlight = () => flight?.destroy();
     gameWindow.once("closed", endFlight);
+
+    let isRevealed = false;
+    const reveal = () => {
+      clearTimeout(coverTimeout);
+      if (gameWindow.isDestroyed()) {
+        return;
+      }
+      isRevealed = true;
+      gameWindow.setOpacity(1);
+      gameWindow.show();
+      setTimeout(endFlight, HANDOVER_MS);
+    };
+    // If the page fails, show the window anyway, so it can be closed and the art goes away.
+    const coverTimeout = setTimeout(reveal, COVER_TIMEOUT_MS);
+    gameWindow.webContents.once("render-process-gone", reveal);
 
     // Show the window invisibly as soon as it can paint. It gets keyboard focus
     // and starts drawing the game under its cover before it's revealed.
     gameWindow.once("ready-to-show", () => {
-      gameWindow.setOpacity(0);
-      gameWindow.show();
+      if (!isRevealed) {
+        gameWindow.setOpacity(0);
+        gameWindow.show();
+      }
     });
 
     if (process.env.ELECTRON_RENDERER_URL) {
@@ -202,7 +201,7 @@ export class GameWindowManager extends EventEmitter {
     }
 
     const startup = createGameWindowStartup({
-      hasHeroTransition: flight !== null,
+      hasFlight: Boolean(flight),
       sendInitialState: () => {
         // Connect the worker straight to this window, so main process work
         // can't delay video, audio or input.
@@ -229,31 +228,22 @@ export class GameWindowManager extends EventEmitter {
         }
       },
       startBoot: () => {
-        gameWindow.setOpacity(1);
-        gameWindow.focus();
+        reveal();
         gameWindow.webContents.send("game:ready-for-boot");
-        setTimeout(endFlight, HANDOVER_MS);
       },
     });
-    onGameRendererMessage(gameWindow, GAME_RENDERER_READY_CHANNEL, startup.handleRendererReady);
-    onGameRendererMessage(gameWindow, GAME_COVER_PAINTED_CHANNEL, startup.handleCoverPainted);
+    onRendererMessage(gameWindow, GAME_RENDERER_READY_CHANNEL, startup.handleRendererReady);
+    onRendererMessage(gameWindow, GAME_COVER_PAINTED_CHANNEL, startup.handleCoverPainted);
 
-    if (flight && cardScreenBounds) {
-      void flight
-        .fly({
-          coverArt: game.coverArt,
-          from: cardScreenBounds,
-          landsAsGlass: getDisplayType(game.systemId) === "crt",
-          onStarted: () => onAirborneChange?.(true),
-          title: game.title,
-          to: finalBounds,
-        })
-        .then(() => {
-          if (!gameWindow.isDestroyed()) {
-            startup.handleHeroFinished();
-          }
-        });
+    if (isFullScreen) {
+      // There's no window-sized place to land.
+      endFlight();
     }
+    void flight?.fly(gameWindow.getBounds()).then(() => {
+      if (!gameWindow.isDestroyed()) {
+        startup.handleFlightEnded();
+      }
+    });
 
     // Forward fatal errors to renderer
     workerClient.on("error", (err: { message: string; fatal: boolean }) => {
@@ -369,7 +359,7 @@ export class GameWindowManager extends EventEmitter {
       gameWindow.loadFile(path.join(__dirname, "../renderer/game-window.html"));
     }
 
-    onGameRendererMessage(gameWindow, GAME_RENDERER_READY_CHANNEL, () => {
+    onRendererMessage(gameWindow, GAME_RENDERER_READY_CHANNEL, () => {
       gameWindow.webContents.send("game:loaded", game);
       gameWindow.webContents.send("game:mode", "overlay");
     });
@@ -621,7 +611,6 @@ export class GameWindowManager extends EventEmitter {
   }
 
   destroy(): void {
-    this.cancelLaunchFlight();
     // Clear all pending shutdown timeouts
     for (const timeout of this.shutdownTimeouts.values()) {
       clearTimeout(timeout);

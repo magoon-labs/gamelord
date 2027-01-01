@@ -1,6 +1,9 @@
-import { BrowserWindow, ipcMain, type IpcMainEvent, screen } from "electron";
+import { BrowserWindow, ipcMain, type IpcMainEvent, type Rectangle, screen } from "electron";
 import path from "node:path";
-import type { LaunchFlightBounds, LaunchFlightPlan } from "../types/launchFlight";
+import { getDisplayType } from "../types/displayType";
+import type { LaunchFlightPlan } from "../types/launchFlight";
+import type { Game } from "../types/library";
+import { onRendererMessage } from "./gameWindowStartup";
 import { gameWindowLog } from "./logger";
 
 /** Room around the art for its shadow and lift. */
@@ -8,28 +11,11 @@ const PADDING = 80;
 /** How long the flight may keep the game waiting before it's dropped. */
 const LANDING_TIMEOUT_MS = 900;
 
-interface FlyOptions {
-  coverArt?: string;
-  /** Card position in screen coordinates. */
-  from: LaunchFlightBounds;
-  /** The art darkens into a switched-off CRT as it lands. */
-  landsAsGlass: boolean;
-  /** Called when the art covers the card, so the library can hide it. */
-  onStarted: () => void;
-  title: string;
-  /** Final game window position in screen coordinates. */
-  to: LaunchFlightBounds;
-}
-
 /**
  * The area a flight needs, in screen coordinates. It starts no higher than `minY`:
  * macOS pushes windows down out of the menu bar, which would move the art with it.
  */
-export function flightArea(
-  from: LaunchFlightBounds,
-  to: LaunchFlightBounds,
-  minY: number,
-): LaunchFlightBounds {
+export function flightArea(from: Rectangle, to: Rectangle, minY: number): Rectangle {
   const x = Math.min(from.x, to.x) - PADDING;
   const y = Math.max(minY, Math.min(from.y, to.y) - PADDING);
   return {
@@ -47,11 +33,16 @@ export function flightArea(
  * it loads while the core does, and it's destroyed before gameplay.
  */
 export class LaunchFlight {
+  /** Resolves once the art has left its card, or if it never will. */
+  readonly takeoff: Promise<void>;
   private readonly window: BrowserWindow;
   private readonly ready: Promise<void>;
-  private readonly listeners = new Map<string, (event: IpcMainEvent) => void>();
 
-  constructor(preloadPath: string) {
+  constructor(
+    private readonly library: BrowserWindow,
+    private readonly game: Game,
+    preloadPath: string,
+  ) {
     this.window = new BrowserWindow({
       focusable: false,
       frame: false,
@@ -65,11 +56,22 @@ export class LaunchFlight {
     });
     this.window.setIgnoreMouseEvents(true);
     this.window.setAlwaysOnTop(true, "floating");
-    this.ready = new Promise((resolve) => this.listen("launch-flight:ready", resolve));
+    this.ready = new Promise((resolve) => {
+      onRendererMessage(this.window, "launch-flight:ready", resolve);
+    });
+    this.takeoff = new Promise((resolve) => {
+      onRendererMessage(this.window, "launch-flight:started", () => {
+        this.setAirborne(true);
+        resolve();
+      });
+      this.window.once("closed", resolve);
+    });
+
+    // Closing the library ends the flight, so its hidden window can't keep the app open.
+    library.once("closed", this.destroy);
     this.window.once("closed", () => {
-      for (const [channel, listener] of this.listeners) {
-        ipcMain.removeListener(channel, listener);
-      }
+      library.removeListener("closed", this.destroy);
+      this.setAirborne(false);
     });
 
     const loading = process.env.ELECTRON_RENDERER_URL
@@ -83,59 +85,88 @@ export class LaunchFlight {
     });
   }
 
-  /** Resolves when the art covers `to`, or when the flight couldn't happen in time. */
-  async fly({ coverArt, from, landsAsGlass, onStarted, title, to }: FlyOptions): Promise<void> {
+  /**
+   * Flies the art to `to`, in screen coordinates. Resolves when it covers that
+   * area, or when the flight can't happen.
+   */
+  async fly(to: Rectangle): Promise<void> {
+    if (this.window.isDestroyed()) {
+      return;
+    }
     const landed = new Promise<void>((resolve) => {
-      this.listen("launch-flight:landed", resolve);
-      this.window.once("closed", () => resolve());
+      onRendererMessage(this.window, "launch-flight:landed", resolve);
+      this.window.once("closed", resolve);
       setTimeout(resolve, LANDING_TIMEOUT_MS);
     });
-    this.listen("launch-flight:started", onStarted);
-
-    void this.ready.then(() => {
-      if (this.window.isDestroyed()) {
-        return;
-      }
-      this.window.setBounds(flightArea(from, to, screen.getDisplayMatching(to).workArea.y));
-      // The OS may have moved the window, so place the art from where it really is.
-      const origin = this.window.getBounds();
-      const place = (bounds: LaunchFlightBounds) => ({
-        ...bounds,
-        x: bounds.x - origin.x,
-        y: bounds.y - origin.y,
-      });
-      const plan: LaunchFlightPlan = {
-        coverArt,
-        from: place(from),
-        landsAsGlass,
-        title,
-        to: place(to),
-      };
-      this.window.showInactive();
-      this.window.webContents.send("launch-flight:start", plan);
-    });
+    void this.start(to);
     await landed;
   }
 
-  destroy(): void {
+  readonly destroy = (): void => {
     if (!this.window.isDestroyed()) {
       this.window.destroy();
     }
-  }
+  };
 
-  private listen(channel: string, callback: () => void): void {
-    const { webContents } = this.window;
-    const listener = (event: IpcMainEvent) => {
-      if (event.sender === webContents) {
-        callback();
-      }
+  private async start(to: Rectangle): Promise<void> {
+    // The core may have taken seconds to load, so the card can have moved since the click.
+    const [from] = await Promise.all([this.locateCard(), this.ready]);
+    if (this.window.isDestroyed()) {
+      return;
+    }
+    // macOS shows a window on one display only, so a flight can't cross between two.
+    const display = screen.getDisplayMatching(to);
+    if (!from || screen.getDisplayMatching(from).id !== display.id) {
+      this.destroy();
+      return;
+    }
+
+    this.window.setBounds(flightArea(from, to, display.workArea.y));
+    // The OS may have moved the window, so place the art from where it really is.
+    const origin = this.window.getBounds();
+    const place = (bounds: Rectangle) => ({
+      ...bounds,
+      x: bounds.x - origin.x,
+      y: bounds.y - origin.y,
+    });
+    const plan: LaunchFlightPlan = {
+      coverArt: this.game.coverArt,
+      from: place(from),
+      landsAsGlass: getDisplayType(this.game.systemId) === "crt",
+      title: this.game.title,
+      to: place(to),
     };
-    this.listeners.set(channel, listener);
-    ipcMain.on(channel, listener);
+    this.window.showInactive();
+    this.window.webContents.send("launch-flight:start", plan);
   }
-}
 
-/** macOS shows a window on one display only, so a flight can't cross between two. */
-export function isSameDisplay(from: LaunchFlightBounds, to: LaunchFlightBounds): boolean {
-  return screen.getDisplayMatching(from).id === screen.getDisplayMatching(to).id;
+  /** Where the game's card is now, in screen coordinates, or null if it can't be seen. */
+  private locateCard(): Promise<Rectangle | null> {
+    const { library } = this;
+    if (library.isDestroyed() || !library.isVisible() || library.isMinimized()) {
+      return Promise.resolve(null);
+    }
+    return new Promise((resolve) => {
+      const { webContents } = library;
+      const channel = "launch-flight:card-located";
+      const handleReply = (event: IpcMainEvent, card: Rectangle | null) => {
+        if (event.sender !== webContents) {
+          return;
+        }
+        ipcMain.removeListener(channel, handleReply);
+        const { x, y } = library.getContentBounds();
+        resolve(card && { ...card, x: x + card.x, y: y + card.y });
+      };
+      ipcMain.on(channel, handleReply);
+      this.window.once("closed", () => ipcMain.removeListener(channel, handleReply));
+      webContents.send("launch-flight:locate-card", this.game.id);
+    });
+  }
+
+  /** Tells the library whether the art is away, so its card can show as empty. */
+  private setAirborne(airborne: boolean): void {
+    if (!this.library.isDestroyed()) {
+      this.library.webContents.send("launch-flight:airborne", airborne ? this.game.id : null);
+    }
+  }
 }

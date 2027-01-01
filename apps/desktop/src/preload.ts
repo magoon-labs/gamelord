@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, type Rectangle } from "electron";
 import { SENTRY_ENABLED_ARG } from "./types/sentry";
 import { GAME_FRAME_PORT_MESSAGE } from "./types/gameFramePort";
 import { REDUCED_MOTION_ARG } from "./types/launchFlight";
@@ -13,13 +13,8 @@ ipcRenderer.on("game:frame-port", (event) => {
 contextBridge.exposeInMainWorld("gamelord", {
   // Emulator management
   emulator: {
-    launch: (
-      romPath: string,
-      systemId: string,
-      emulatorId?: string,
-      coreName?: string,
-      cardBounds?: { x: number; y: number; width: number; height: number },
-    ) => ipcRenderer.invoke("emulator:launch", romPath, systemId, emulatorId, coreName, cardBounds),
+    launch: (romPath: string, systemId: string, emulatorId?: string, coreName?: string) =>
+      ipcRenderer.invoke("emulator:launch", romPath, systemId, emulatorId, coreName),
     stop: () => ipcRenderer.invoke("emulator:stop"),
     getAvailable: () => ipcRenderer.invoke("emulator:getAvailable"),
     isRunning: () => ipcRenderer.invoke("emulator:isRunning"),
@@ -128,6 +123,7 @@ contextBridge.exposeInMainWorld("gamelord", {
       "game:emulation-error",
       "game:ready-for-boot",
       "launch-flight:start",
+      "launch-flight:locate-card",
       "launch-flight:airborne",
       "theme:systemChanged",
       "menu:openSettings",
@@ -153,8 +149,11 @@ contextBridge.exposeInMainWorld("gamelord", {
     ipcRenderer.removeAllListeners(channel);
   },
 
-  // Cover art flight from the library to the game window (launch-flight.html)
+  // Cover art flight from the library to the game window
   launchFlight: {
+    // Sent by the library
+    cardLocated: (card: Rectangle | null) => ipcRenderer.send("launch-flight:card-located", card),
+    // Sent by launch-flight.html
     ready: () => ipcRenderer.send("launch-flight:ready"),
     started: () => ipcRenderer.send("launch-flight:started"),
     landed: () => ipcRenderer.send("launch-flight:landed"),

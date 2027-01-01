@@ -33,7 +33,6 @@ export interface GamelordAPI {
       systemId: string,
       emulatorId?: string,
       coreName?: string,
-      cardBounds?: { x: number; y: number; width: number; height: number },
     ) => Promise<{ success: boolean; error?: string }>;
     stop: () => Promise<{ success: boolean; error?: string }>;
     getAvailable: () => Promise<Array<unknown>>;
@@ -197,6 +196,7 @@ export interface GamelordAPI {
   prefersReducedMotion: boolean;
   notifyLaunchCoverPainted: () => void;
   launchFlight: {
+    cardLocated: (card: { x: number; y: number; width: number; height: number } | null) => void;
     ready: () => void;
     started: () => void;
     landed: () => void;

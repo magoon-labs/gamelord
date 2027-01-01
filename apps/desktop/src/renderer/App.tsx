@@ -11,6 +11,7 @@ import {
   UpdateNotification,
   Game as UiGame,
   cn,
+  findLaunchingCard,
   type GameCardMenuItem,
   type CommandAction,
   type UpdateStatus,
@@ -32,13 +33,6 @@ interface ResumeDialogState {
   requestId: string;
   gameId: string;
   gameTitle: string;
-}
-
-interface CardBounds {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
 }
 
 interface CoreSelectDialogState {
@@ -79,8 +73,6 @@ function App() {
     pendingGame: null,
     fromDropdown: false,
   });
-  /** Stashed card bounds from the last game card click (for hero transition). */
-  const pendingCardBoundsRef = useRef<CardBounds | null>(null);
   /** Tracks which game is currently being launched (shimmer + disable other cards). */
   const [launchingGameId, setLaunchingGameId] = useState<string | null>(null);
   /** Game whose cover art is flying to its window, so its card is empty. */
@@ -175,7 +167,22 @@ function App() {
 
   useEffect(() => {
     api.on("launch-flight:airborne", (raw: unknown) => setAirborneGameId(raw as string | null));
-    return () => api.removeAllListeners("launch-flight:airborne");
+    api.on("launch-flight:locate-card", (raw: unknown) => {
+      const card = findLaunchingCard(raw as string);
+      // Electron's window bounds are whole pixels.
+      api.launchFlight.cardLocated(
+        card && {
+          x: Math.round(card.x),
+          y: Math.round(card.y),
+          width: Math.round(card.width),
+          height: Math.round(card.height),
+        },
+      );
+    });
+    return () => {
+      api.removeAllListeners("launch-flight:airborne");
+      api.removeAllListeners("launch-flight:locate-card");
+    };
   }, [api]);
 
   // Listen for resume game dialog requests from main process
@@ -316,9 +323,6 @@ function App() {
    */
   const launchGameWithCore = async (game: UiGame, coreName?: string) => {
     const systemId = getSystemId(game);
-    // Consume stashed card bounds (one-shot for this launch)
-    const cardBounds = pendingCardBoundsRef.current;
-    pendingCardBoundsRef.current = null;
     try {
       // If a specific core was requested and it isn't installed, download it
       if (coreName) {
@@ -334,13 +338,7 @@ function App() {
         }
       }
 
-      const result = await api.emulator.launch(
-        game.romPath,
-        systemId,
-        undefined,
-        coreName,
-        cardBounds ?? undefined,
-      );
+      const result = await api.emulator.launch(game.romPath, systemId, undefined, coreName);
 
       if (!result.success && result.error !== "cancelled") {
         console.error("Failed to launch emulator:", result.error);
@@ -354,7 +352,7 @@ function App() {
     }
   };
 
-  const handlePlayGame = async (game: UiGame, cardRect?: DOMRect) => {
+  const handlePlayGame = async (game: UiGame) => {
     // Prevent double-launches
     if (launchingGameId) {
       return;
@@ -364,15 +362,6 @@ function App() {
     const systemId = getSystemId(game);
     setLaunchingGameId(game.id);
 
-    // Stash card bounds for the hero transition (consumed by launchGameWithCore)
-    if (cardRect) {
-      pendingCardBoundsRef.current = {
-        x: Math.round(cardRect.x),
-        y: Math.round(cardRect.y),
-        width: Math.round(cardRect.width),
-        height: Math.round(cardRect.height),
-      };
-    }
     try {
       const cores = await api.emulator.getCoresForSystem(systemId);
 

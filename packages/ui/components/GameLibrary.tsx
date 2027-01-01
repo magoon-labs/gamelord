@@ -69,7 +69,7 @@ export interface GameLibraryProps {
   /** ID of a game currently being launched. Shows shimmer on that card and disables others. */
   launchingGameId?: string | null;
   onGameOptions?: (game: Game) => void;
-  onPlayGame: (game: Game, cardRect?: DOMRect) => void;
+  onPlayGame: (game: Game) => void;
   /** Called when the user toggles the favorite heart on a card. */
   onToggleFavorite?: (game: Game) => void;
   /** Ref to the scrollable container (for virtualization). */

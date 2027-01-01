@@ -7,8 +7,6 @@ import { LCDPortableAnimation } from "./LCDPortableAnimation";
 interface PowerOffAnimationProps {
   /** The display technology of the original hardware. */
   displayType: DisplayType;
-  /** Total duration override in ms. Each animation type has its own default. */
-  duration?: number;
   /** Called when the animation completes. */
   onComplete: () => void;
 }
@@ -19,15 +17,14 @@ interface PowerOffAnimationProps {
  */
 export const PowerOffAnimation: React.FC<PowerOffAnimationProps> = ({
   displayType,
-  duration,
   onComplete,
 }) => {
   switch (displayType) {
     case "crt":
-      return <CRTPowerOff duration={duration} onComplete={onComplete} />;
+      return <CRTPowerOff onComplete={onComplete} />;
     case "lcd-handheld":
-      return <LCDHandheldAnimation direction="off" duration={duration} onComplete={onComplete} />;
+      return <LCDHandheldAnimation direction="off" onComplete={onComplete} />;
     case "lcd-portable":
-      return <LCDPortableAnimation direction="off" duration={duration} onComplete={onComplete} />;
+      return <LCDPortableAnimation direction="off" onComplete={onComplete} />;
   }
 };

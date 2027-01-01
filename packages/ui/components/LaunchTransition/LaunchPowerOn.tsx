@@ -11,6 +11,8 @@ export type LaunchPowerOnVariant = "crt" | "crossfade" | "fade";
 
 export interface LaunchPowerOnProps {
   coverArt?: string;
+  /** Asked as a CRT opens. The overbright glow is left out over a black picture, where it looks like a fault. */
+  isPictureBlack?: () => boolean;
   onComplete?: () => void;
   /** Called when the cover has painted, so the window can be shown. */
   onCoverPainted?: () => void;
@@ -40,6 +42,7 @@ const DURATION: Record<LaunchPowerOnVariant, number> = {
 /** Covers the game with its launch art, or with dark glass on a CRT, then gives way to the live game behind it. */
 export const LaunchPowerOn: React.FC<LaunchPowerOnProps> = ({
   coverArt,
+  isPictureBlack,
   onComplete,
   onCoverPainted,
   onIgnite,
@@ -48,8 +51,9 @@ export const LaunchPowerOn: React.FC<LaunchPowerOnProps> = ({
   variant,
 }) => {
   const rootRef = useRef<HTMLDivElement>(null);
-  const callbacksRef = useRef({ onComplete, onCoverPainted, onIgnite });
-  callbacksRef.current = { onComplete, onCoverPainted, onIgnite };
+  const glowRef = useRef<HTMLDivElement>(null);
+  const callbacksRef = useRef({ isPictureBlack, onComplete, onCoverPainted, onIgnite });
+  callbacksRef.current = { isPictureBlack, onComplete, onCoverPainted, onIgnite };
 
   useEffect(() => {
     let cancelled = false;
@@ -69,15 +73,16 @@ export const LaunchPowerOn: React.FC<LaunchPowerOnProps> = ({
     if (!started) {
       return;
     }
-    const ignite = setTimeout(
-      () => callbacksRef.current.onIgnite?.(),
-      variant === "crt" ? GLASS_HOLD_MS : 0,
-    );
-    const complete = setTimeout(() => callbacksRef.current.onComplete?.(), DURATION[variant]);
-    return () => {
-      clearTimeout(ignite);
-      clearTimeout(complete);
-    };
+    const timers = [
+      setTimeout(() => callbacksRef.current.onIgnite?.(), variant === "crt" ? GLASS_HOLD_MS : 0),
+      setTimeout(() => {
+        if (glowRef.current && callbacksRef.current.isPictureBlack?.()) {
+          glowRef.current.style.display = "none";
+        }
+      }, OPEN_AT_MS),
+      setTimeout(() => callbacksRef.current.onComplete?.(), DURATION[variant]),
+    ];
+    return () => timers.forEach(clearTimeout);
   }, [started, variant]);
 
   const isCrt = variant === "crt";
@@ -95,6 +100,8 @@ export const LaunchPowerOn: React.FC<LaunchPowerOnProps> = ({
       {isCrt && started && (
         <div
           className="absolute inset-0"
+          data-testid="launch-glow"
+          ref={glowRef}
           style={{
             animation: play(`launch-fade-out ${SETTLE_MS}ms ease-out ${OPEN_AT_MS}ms`),
             background:
@@ -111,6 +118,7 @@ export const LaunchPowerOn: React.FC<LaunchPowerOnProps> = ({
         <LaunchArt
           className="absolute inset-0"
           coverArt={coverArt}
+          onScreen
           style={{ animation: fadeOut }}
           title={title}
         />

@@ -1,11 +1,4 @@
 import React from "react";
-import { cn } from "../../utils";
-
-export interface CrtGlassProps {
-  className?: string;
-  ref?: React.Ref<HTMLDivElement>;
-  style?: React.CSSProperties;
-}
 
 /** Sized in percentages, so it looks the same in the flight window and the game window. */
 const GLASS = [
@@ -18,11 +11,10 @@ const GLASS = [
 ].join(", ");
 
 /** The face of a switched-off CRT: black glass with a faint, still reflection. */
-export const CrtGlass: React.FC<CrtGlassProps> = ({ className, ref, style }) => (
+export const CrtGlass: React.FC<{ style?: React.CSSProperties }> = ({ style }) => (
   <div
-    className={cn("absolute inset-0", className)}
+    className="absolute inset-0"
     data-testid="crt-glass"
-    ref={ref}
     style={{ background: GLASS, ...style }}
   />
 );

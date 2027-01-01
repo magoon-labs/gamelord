@@ -65,7 +65,7 @@ export interface GameCardProps {
   menuItems?: Array<GameCardMenuItem>;
   /** @deprecated Use menuItems instead for dropdown menu support. */
   onOptions?: (game: Game) => void;
-  onPlay: (game: Game, cardRect?: DOMRect) => void;
+  onPlay: (game: Game) => void;
   /** Called when the user toggles the favorite heart on this card. */
   onToggleFavorite?: (game: Game) => void;
   /** Ref forwarded to the root Card element (used for FLIP measurements). */
@@ -77,19 +77,23 @@ export interface GameCardProps {
 const ACTIVE_SCALE = 1.15;
 
 /**
- * Where the card will be once it has finished scaling up for launch. The hover and
- * launch transitions may still be running when the game is started.
+ * Where a game's card is in the viewport once it has finished scaling up for
+ * launch, or null if it isn't on screen.
  */
-function launchRect(card: HTMLElement): DOMRect {
+export function findLaunchingCard(gameId: string): DOMRect | null {
+  const card = document.querySelector<HTMLElement>(`[data-game-id="${CSS.escape(gameId)}"]`);
+  if (!card) {
+    return null;
+  }
   const { x, y, width, height } = card.getBoundingClientRect();
+  const centerX = x + width / 2;
+  const centerY = y + height / 2;
+  if (centerX < 0 || centerY < 0 || centerX > innerWidth || centerY > innerHeight) {
+    return null;
+  }
   const fullWidth = card.offsetWidth * ACTIVE_SCALE;
   const fullHeight = card.offsetHeight * ACTIVE_SCALE;
-  return new DOMRect(
-    x + (width - fullWidth) / 2,
-    y + (height - fullHeight) / 2,
-    fullWidth,
-    fullHeight,
-  );
+  return new DOMRect(centerX - fullWidth / 2, centerY - fullHeight / 2, fullWidth, fullHeight);
 }
 
 export const GameCard: React.FC<GameCardProps> = React.memo(
@@ -120,7 +124,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
         return;
       }
       e.preventDefault();
-      onPlay(game, launchRect(e.currentTarget as HTMLElement));
+      onPlay(game);
     };
 
     // Enter and Space start the game only when the card itself has focus. Events
@@ -132,7 +136,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
       }
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        onPlay(game, launchRect(e.currentTarget as HTMLElement));
+        onPlay(game);
       }
     };
 
@@ -222,6 +226,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
           isLaunching && "game-card-active cursor-wait z-10 scale-[1.15]",
           className,
         )}
+        data-game-id={game.id}
         onClick={handlePlay}
         onKeyDown={handleKeyDown}
         onPointerEnter={onPointerEnter}
