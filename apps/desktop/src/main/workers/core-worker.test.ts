@@ -18,6 +18,8 @@ const IMMEDIATE_MS = 0.05;
 const clock = vi.hoisted(() => ({ now: 0, reads: 0 }));
 const CLOCK_READ_MS = 0.005;
 const TIMER_LATENESS_MS = 0.4;
+/** From the worker sending a frame to the game window having it ready to draw. */
+const DELIVERY_MS = 1;
 
 vi.mock("node:perf_hooks", () => ({
   performance: {
@@ -87,7 +89,9 @@ describe("core worker", () => {
   let events: Array<WorkerEvent>;
   let output: Array<FramePortMessage>;
   let sendCommand: (command: WorkerCommand) => void;
-  let sendVsync: (time: number) => void;
+  let sendVsync: (time: number, late: boolean) => void;
+  /** Frames sent to the game window that it hasn't drawn yet. */
+  let undrawn: Array<{ readyAt: number; targetTime?: number }>;
 
   beforeEach(async () => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "core-worker-"));
@@ -96,6 +100,7 @@ describe("core worker", () => {
     timers = [];
     events = [];
     output = [];
+    undrawn = [];
 
     let nextTimerId = 1;
     vi.stubGlobal("setTimeout", (callback: () => void, ms = 0) => {
@@ -142,11 +147,16 @@ describe("core worker", () => {
         {
           on: (name: string, handler: (event: unknown) => void) => {
             if (name === "message") {
-              sendVsync = (time) => handler({ data: { type: "vsync", time, late: false } });
+              sendVsync = (time, late) => handler({ data: { type: "vsync", time, late } });
             }
           },
           start: () => undefined,
-          postMessage: (message: FramePortMessage) => output.push(message),
+          postMessage: (message: FramePortMessage) => {
+            output.push(message);
+            if (message.type === "videoFrame") {
+              undrawn.push({ readyAt: clock.now + DELIVERY_MS, targetTime: message.targetTime });
+            }
+          },
         },
       ],
     });
@@ -167,6 +177,25 @@ describe("core worker", () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
+  /** Draws the newest ready frame, as the game window does, and says if one was late. */
+  function refresh(time: number): { drew: boolean; late: boolean } {
+    const ready = undrawn.filter((frame) => frame.readyAt <= time);
+    undrawn = undrawn.filter((frame) => frame.readyAt > time);
+    const targetTime = ready.at(-1)?.targetTime;
+    const replaced = ready.slice(0, -1).some((frame) => frame.targetTime !== undefined);
+    const late = replaced || (targetTime !== undefined && time - targetTime > REFRESH_MS / 2);
+    return { drew: ready.length > 0, late };
+  }
+
+  /** How often the display lock engaged and dropped, from the worker's log. */
+  function lockChanges(): Array<string> {
+    return events.flatMap((event) =>
+      event.type === "log" && event.message.startsWith("Display lock")
+        ? [event.message.startsWith("Display lock on") ? "on" : "off"]
+        : [],
+    );
+  }
+
   /**
    * Runs the worker's timers for `ms` and returns what happened. With
    * `display`, the game window also reports each refresh of a 60 Hz display.
@@ -179,6 +208,8 @@ describe("core worker", () => {
     output = [];
     let ticks = 0;
     let longestBlockMs = 0;
+    let refreshes = 0;
+    let missedRefreshes = 0;
     let nextRefresh = (Math.floor(start / REFRESH_MS) + 1) * REFRESH_MS;
     for (;;) {
       timers.sort((a, b) => a.at - b.at);
@@ -188,7 +219,10 @@ describe("core worker", () => {
       }
       if (display && nextRefresh <= timerAt) {
         clock.now = Math.max(clock.now, nextRefresh);
-        sendVsync(nextRefresh);
+        const { drew, late } = refresh(nextRefresh);
+        refreshes++;
+        missedRefreshes += drew ? 0 : 1;
+        sendVsync(nextRefresh, late);
         nextRefresh += REFRESH_MS;
         continue;
       }
@@ -210,6 +244,7 @@ describe("core worker", () => {
       ticksPerSecond: ticks / seconds,
       clockReads: clock.reads - readsBefore,
       longestBlockMs,
+      missedShare: refreshes === 0 ? 0 : missedRefreshes / refreshes,
     };
   }
 
@@ -399,6 +434,82 @@ describe("core worker", () => {
       const response = await takeScreenshot(tempDir);
       expect(response).toMatchObject({ success: false });
       expect(response.error).toMatch(/EISDIR/);
+    });
+  });
+
+  describe("with a display the core can lock to", () => {
+    const seconds = (count: number) => count * 1000;
+    const minutes = (count: number) => seconds(60 * count);
+
+    /** Fewer frames than this and audio playback runs dry. */
+    function expectFullSpeed(coreFps: number): void {
+      expect(coreFps).toBeGreaterThan(59.9);
+      expect(coreFps).toBeLessThan(60.2);
+    }
+
+    it("keeps a light core locked, drawing a new frame at every refresh", () => {
+      advance(seconds(2), { display: true });
+      const { coreFps, missedShare, video } = advance(minutes(2), { display: true });
+      expectFullSpeed(coreFps);
+      expect(missedShare).toBe(0);
+      expect(video.every((message) => "targetTime" in message && message.targetTime)).toBe(true);
+      expect(lockChanges()).toEqual(["off", "on"]);
+    });
+
+    it.each([8, 8.5, 9, 9.4, 9.5, 9.6, 10, 10.5, 11, 12, 13])(
+      "holds the frame rate of a steady %s ms core without toggling the lock",
+      (cost) => {
+        FakeCore.latest.runCostMs = cost;
+        advance(seconds(5), { display: true });
+        const changes = lockChanges().length;
+        for (let minute = 0; minute < 4; minute++) {
+          expectFullSpeed(advance(minutes(1), { display: true }).coreFps);
+        }
+        expect(lockChanges()).toHaveLength(changes);
+      },
+    );
+
+    it.each([
+      ["noise around the cutoff", (frame: number) => 9.5 + 2 * Math.sin(frame * 2.4)],
+      ["every other frame heavy", (frame: number) => (frame % 2 === 0 ? 12 : 3)],
+      ["a 14 ms frame ten times a second", (frame: number) => (frame % 6 === 0 ? 14 : 4)],
+      ["heavy and light seconds in turn", (frame: number) => (frame % 120 < 60 ? 13 : 5)],
+    ])("holds the frame rate with %s, changing the lock at most once a minute", (_name, cost) => {
+      FakeCore.latest.runCost = cost;
+      advance(seconds(5), { display: true });
+      const changes = lockChanges().length;
+      expectFullSpeed(advance(minutes(4), { display: true }).coreFps);
+      expect(lockChanges().length - changes).toBeLessThanOrEqual(4);
+    });
+
+    it("stays locked through an occasional long frame", () => {
+      FakeCore.latest.runCost = (frame) => (frame % 300 === 0 ? 40 : 1);
+      advance(seconds(3), { display: true });
+      const changes = lockChanges().length;
+      // Each 40 ms frame costs at most two others.
+      expect(advance(minutes(1), { display: true }).coreFps).toBeGreaterThan(59.5);
+      expect(lockChanges()).toHaveLength(changes);
+    });
+
+    it("locks a heavy core once it has stayed light for a while", () => {
+      FakeCore.latest.runCostMs = 11;
+      advance(minutes(3), { display: true });
+      expect(lockChanges()).toEqual(["off"]);
+      FakeCore.latest.runCostMs = 4;
+      const { coreFps } = advance(seconds(15), { display: true });
+      expectFullSpeed(coreFps);
+      expect(lockChanges()).toEqual(["off", "on"]);
+    });
+
+    it("unlocks a core that gets too heavy, and locks it again later", () => {
+      FakeCore.latest.runCostMs = 4;
+      advance(seconds(5), { display: true });
+      FakeCore.latest.runCostMs = 13.5;
+      expectFullSpeed(advance(minutes(1), { display: true }).coreFps);
+      expect(lockChanges()).toEqual(["off", "on", "off"]);
+      FakeCore.latest.runCostMs = 4;
+      expectFullSpeed(advance(minutes(1), { display: true }).coreFps);
+      expect(lockChanges()).toEqual(["off", "on", "off", "on"]);
     });
   });
 });

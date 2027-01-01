@@ -553,7 +553,8 @@ function startEmulationLoop(): void {
 
     // Run the next frame just before a display refresh when the lock applies.
     const epoch = epochNow();
-    const next = speedMultiplier === 1 ? displayLock.nextRun(epoch) : null;
+    const next =
+      speedMultiplier === 1 ? displayLock.nextRun(performance.timeOrigin + now, epoch) : null;
     scheduledRefresh = next?.refreshAt;
     if (next) {
       nextFrameTime = next.runAt - performance.timeOrigin;
