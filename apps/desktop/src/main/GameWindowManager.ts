@@ -191,6 +191,8 @@ export class GameWindowManager extends EventEmitter {
       if (!isRevealed) {
         isCancelled = true;
         endFlight();
+        // macOS would fade the see-through window out as a grey box when it closes.
+        gameWindow.hide();
       }
     });
 
