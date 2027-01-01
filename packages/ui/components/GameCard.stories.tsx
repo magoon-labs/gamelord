@@ -196,6 +196,28 @@ export const WithoutRating: Story = {
   },
 };
 
+export const RatingLongTitleNoCoverArt: Story = {
+  args: {
+    game: {
+      id: "rating-3",
+      title: "Super Mario World 2: Yoshi's Island - Special Edition",
+      platform: "SNES",
+      genre: "Platform",
+      romPath: "/roms/yoshi.smc",
+      rating: 0.84,
+    },
+    onPlay: fn(),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    // Title is drawn on the card; the rating pill must not cover its end.
+    await expect(
+      canvas.getByText("Super Mario World 2: Yoshi's Island - Special Edition"),
+    ).toBeInTheDocument();
+    await expect(canvas.queryByRole("img", { name: /rated/i })).not.toBeInTheDocument();
+  },
+};
+
 /** Test that accessibility features work correctly */
 export const AccessibilityTest: Story = {
   args: {
