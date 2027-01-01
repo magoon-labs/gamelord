@@ -34,7 +34,7 @@ pub enum Request { None, Reset, Save, Load, Screenshot, Hdr }
 
 /// The message shown briefly after an action.
 @derive(Copy, Eq)
-pub enum Notice { None, Saved { slot: u32 }, Loaded { slot: u32 }, Empty { slot: u32 }, SaveFailed { slot: u32 }, LoadFailed { slot: u32 }, Screenshot, ScreenshotFailed, HdrOn, HdrOff, HdrUnavailable }
+pub enum Notice { None, Saved { slot: u32 }, Loaded { slot: u32 }, Empty { slot: u32 }, SaveFailed { slot: u32 }, LoadFailed { slot: u32 }, Screenshot, ScreenshotFailed, HdrOn, HdrOff, HdrUnavailable, BatteryUnreadable, BatteryFailed }
 
 fn Notice.text(notice: Notice) -> str {
     match notice {
@@ -43,6 +43,8 @@ fn Notice.text(notice: Notice) -> str {
         .Loaded { slot } => "Loaded slot $slot"
         .Empty { slot } => "No save in slot $slot"
         .SaveFailed { slot } => "Couldn't save to slot $slot"
+        .BatteryUnreadable => "Couldn't read your in-game save, so it won't be changed"
+        .BatteryFailed => "Couldn't store your in-game save"
         .LoadFailed { slot } => "Couldn't load slot $slot"
         .Screenshot => "Screenshot saved"
         .ScreenshotFailed => "Couldn't save the screenshot"

@@ -2,7 +2,7 @@
 
 An experimental native GameLord, written in [Blood](https://github.com/anomalyco/blood), that competes with the Electron app in `apps/desktop`. It plays software-rendered libretro cores on Linux with Wayland.
 
-It shows the games the Electron app already knows, from `~/.config/GameLord`, and never writes there. Its own save states are in `~/.local/state/gamelord-blood`.
+It shows the games the Electron app already knows, from `~/.config/GameLord`, and never writes there. Its own save states and in-game saves are in `~/.local/state/gamelord-blood`, so the two apps don't share progress.
 
 The Electron app is the one we ship.
 
@@ -43,4 +43,4 @@ Both apps open their library and play the same test game with a throwaway home f
 - The patches are for v0.0.26. Three of the six no longer apply cleanly to v0.0.29. Blood doesn't take outside pull requests.
 - On X11, key releases, the hidden cursor and HDR don't work.
 - The library reads its files when it opens and shows changes only after a restart. Every cover is loaded, not just the visible ones, which hasn't been tried with a large library.
-- Not built: adding or scanning games, artwork download, favorites, sorting, core download, disc swapping, cheats, multi-pass shaders, in-game battery saves and GPU-rendered cores.
+- Not built: adding or scanning games, artwork download, favorites, sorting, core download, disc swapping, cheats, multi-pass shaders and GPU-rendered cores.

@@ -3,7 +3,8 @@
  *
  * The ROM's first byte picks the pixel format ('0', '1' or '2'); 'X' is rejected. Each frame is 2x2:
  * red, green / blue, white, with padding after each row. Every third frame repeats the one before.
- * A save state is a text report of what the core was given.
+ * A save state is a text report of what the core was given. A 'B' as the ROM's second byte gives the
+ * game 16 bytes of battery memory, which start as 0xff and whose first byte counts up each frame.
  */
 #include <stdio.h>
 #include <string.h>
@@ -23,6 +24,8 @@ static retro_input_state_t input_state;
 static char report[512];
 static char game[256];
 static unsigned format, frames;
+static uint8_t battery[16];
+static bool has_battery;
 
 API void retro_set_environment(retro_environment_t callback) { environment = callback; }
 API void retro_set_video_refresh(retro_video_refresh_t callback) { video = callback; }
@@ -51,6 +54,8 @@ API bool retro_load_game(const struct retro_game_info *info) {
     struct retro_variable variable = {"unknown_option", "untouched"};
     if (!data || data[0] == 'X') return false;
     format = (unsigned)(data[0] - '0');
+    has_battery = info->size > 1 && data[1] == 'B';
+    memset(battery, 0xff, sizeof battery);
     environment(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format);
     environment(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &system);
     environment(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &save);
@@ -74,6 +79,7 @@ API void retro_run(void) {
     for (unsigned i = 0; i < 4; i++) memcpy(picture + (i / 2) * pitch + (i % 2) * size, &pixels[format][i], size);
     input_poll();
     frames++;
+    battery[0]++;
     video(frames % 3 == 0 ? NULL : picture, 2, 2, pitch);
     static const int16_t samples[] = {2, -2, 3, -3};
     audio_one(1, -1);
@@ -88,6 +94,9 @@ API void retro_reset(void) {
     struct retro_game_geometry wider = {4, 2, 4, 4, 0.0f};
     environment(RETRO_ENVIRONMENT_SET_GEOMETRY, &wider);
 }
+
+API void *retro_get_memory_data(unsigned kind) { return kind == 0 && has_battery ? battery : NULL; }
+API size_t retro_get_memory_size(unsigned kind) { return kind == 0 && has_battery ? sizeof battery : 0; }
 
 API size_t retro_serialize_size(void) { return sizeof report; }
 API bool retro_serialize(void *data, size_t size) {

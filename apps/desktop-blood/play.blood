@@ -31,6 +31,8 @@ pub struct State {
 
 const WINDOW_HEIGHT: f32 = 720.0
 const AUDIO_LATENCY_US: u32 = 64000
+/// How often a changed in-game save goes to disk, so a crash loses little.
+const BATTERY_INTERVAL_NS: u64 = 5000000000
 
 /// The ALSA output in `audio_out.c`.
 extern service AudioOut {
@@ -197,6 +199,9 @@ pub fn main() -> u8 {
         let frame_ns = (1000000000.0 / gamelord_player.host.fps()).to_u64()
         let samples: Vec<i16> = Vec.filled(4096, 0)
 
+        let (battery, battery_notice) = gamelord_player.battery.open(states)
+        let battery_due_ns: u64 = 0
+
         for _ in 0..skip { gamelord_player.host.run() }
         while gamelord_player.host.take_audio(mut samples) > 0 {}
 
@@ -304,6 +309,11 @@ pub fn main() -> u8 {
                 .Screenshot => state.controls.notify(gamelord_player.states.screenshot(states), now)
                 .Hdr => {}
             }
+            if now >= battery_due_ns {
+                if battery_due_ns > 0 { battery_notice = battery.store() }
+                if battery_notice != .None { state.controls.notify(battery_notice, now) }
+                battery_due_ns = now + BATTERY_INTERVAL_NS
+            }
             // The display can change mode, and the window can move to another one, at any time.
             let _ = runner.with_window(ui.app.MAIN) { mut window =>
                 let peak = if state.controls.hdr { gamelord_player.shaders.hdr_peak(window.hdr_headroom()) } else { 1.0 }
@@ -389,6 +399,7 @@ pub fn main() -> u8 {
             }
         }
 
+        if battery.store() != .None { std.sys.Stdio.eprintln("error: couldn't store the in-game save in $states") }
         let elapsed_ms = (std.perf.now_ns() - started_ns) / 1000000
         if frame_limit > 0 && frames < frame_limit { std.sys.Stdio.eprintln("window closed before --stop-after was reached") }
         let mean_upload_us = upload_ns / std.num.max(uploads, 1) / 1000

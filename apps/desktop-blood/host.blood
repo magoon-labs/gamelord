@@ -18,6 +18,8 @@ const JOYPAD: u32 = 1
 /// About a second of 48 kHz stereo. The oldest samples go first when nobody takes them.
 const AUDIO_CAPACITY: u64 = 96000
 const RTLD_NOW: i32 = 2
+/// libretro's number for battery-backed memory.
+const SAVE_RAM: u32 = 0
 
 // libretro's structs, as `libretro.h` lays them out on a 64-bit system.
 
@@ -51,6 +53,8 @@ struct Core {
     serialize_size: u64
     serialize: u64
     unserialize: u64
+    memory_data: u64
+    memory_size: u64
 }
 
 /// Everything the callbacks read or write. The core keeps pointers into `system_dir`, `save_dir`,
@@ -103,6 +107,7 @@ pub extern service Libretro {
     @indirect priv fn call_av_info(function: u64, mut info: AvInfo)
     @indirect priv fn call_load(function: u64, game: GameInfo) -> bool
     @indirect priv fn call_size(function: u64) -> u64
+    @indirect priv fn call_memory(function: u64, kind: u32) -> u64
     @indirect priv fn call_save(function: u64, mut out: [u8]) -> bool
     @indirect priv fn call_restore(function: u64, data: [u8]) -> bool
 }
@@ -171,6 +176,8 @@ fn open(launch: Launch) needs { Libretro, std.Unsafe } fails { CoreError } {
             serialize_size: symbol(library, "serialize_size")?,
             serialize: symbol(library, "serialize")?,
             unserialize: symbol(library, "unserialize")?,
+            memory_data: symbol(library, "get_memory_data")?,
+            memory_size: symbol(library, "get_memory_size")?,
         }
         let set_environment = symbol(library, "set_environment")?
         let init = symbol(library, "init")?
@@ -254,6 +261,30 @@ pub fn save_state() -> Option<Vec<u8>> needs { Libretro } {
 pub fn load_state(state: [u8]) -> bool needs { Libretro } {
     let .Some(core) = playing() else { return false }
     Libretro.call_restore(core.unserialize, state)
+}
+
+/// The address and size of the game's battery-backed memory, if it has any.
+fn battery_memory() -> Option<(u64, u64)> needs { Libretro } {
+    let .Some(core) = playing() else { return .None }
+    let size = Libretro.call_memory(core.memory_size, SAVE_RAM)
+    let address = Libretro.call_memory(core.memory_data, SAVE_RAM)
+    if size == 0 || address == 0 { .None } else { .Some((address, size)) }
+}
+
+/// What the game keeps on its cartridge's battery, or `.None` if it has none.
+pub fn battery() -> Option<Vec<u8>> needs { Libretro, std.Unsafe } {
+    let .Some((address, size)) = battery_memory() else { return .None }
+    let from = std.ffi.Ptr.from_raw<u8>(address)
+    let bytes: Vec<u8> = Vec.filled(size, 0)
+    for i in 0..size { bytes[i] = from.read_at(i) }
+    .Some(bytes)
+}
+
+/// Puts an earlier `battery` back, as far as it fits.
+pub fn set_battery(bytes: [u8]) needs { Libretro, std.Unsafe } {
+    let .Some((address, size)) = battery_memory() else { return }
+    let to = std.ffi.MutPtr.from_raw<u8>(address)
+    for i in 0..std.num.min(size, bytes.len()) { to.write_at(i, bytes[i]) }
 }
 
 pub fn name() -> str needs { Libretro } { (with_host { mut h => h.name.clone() }) ?? "" }
