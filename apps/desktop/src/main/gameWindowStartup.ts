@@ -2,12 +2,14 @@ import { ipcMain, type BrowserWindow, type IpcMainEvent } from "electron";
 
 /** Sent by the game window once its one-shot IPC listeners are registered. */
 export const GAME_RENDERER_READY_CHANNEL = "game:renderer-ready";
+/** Sent by the game window once the cover that hides the game has painted. */
+export const GAME_COVER_PAINTED_CHANNEL = "game:cover-painted";
 
 interface GameWindowStartupOptions {
-  hasHeroTransition: boolean;
+  hasFlight: boolean;
   /** Send the startup state. Runs on every renderer load, so reloads recover. */
   sendInitialState: () => void;
-  /** Start the boot animation. Needs the renderer ready and any card animation finished. */
+  /** Show the window and power on. Needs the cover painted and any art flight landed. */
   startBoot: () => void;
 }
 
@@ -19,43 +21,49 @@ interface GameWindowStartupOptions {
  * sent until the renderer reports that it's listening.
  */
 export function createGameWindowStartup({
-  hasHeroTransition,
+  hasFlight,
   sendInitialState,
   startBoot,
 }: GameWindowStartupOptions) {
-  let rendererReady = false;
-  let heroFinished = !hasHeroTransition;
+  let coverPainted = false;
+  let flightEnded = !hasFlight;
 
   const startBootIfReady = () => {
-    if (rendererReady && heroFinished) {
-      rendererReady = false;
+    if (coverPainted && flightEnded) {
+      coverPainted = false;
       startBoot();
     }
   };
 
   return {
     handleRendererReady() {
-      rendererReady = true;
       sendInitialState();
+    },
+    handleCoverPainted() {
+      coverPainted = true;
       startBootIfReady();
     },
-    handleHeroFinished() {
-      heroFinished = true;
+    handleFlightEnded() {
+      flightEnded = true;
       startBootIfReady();
     },
   };
 }
 
-/** Calls `callback` each time this window's renderer reports it's ready. */
-export function onGameRendererReady(gameWindow: BrowserWindow, callback: () => void): void {
-  const { webContents } = gameWindow;
+/** Calls `callback` each time this window's renderer sends `channel`, until the window closes. */
+export function onRendererMessage(
+  window: BrowserWindow,
+  channel: string,
+  callback: () => void,
+): void {
+  const { webContents } = window;
   const listener = (event: IpcMainEvent) => {
     if (event.sender === webContents) {
       callback();
     }
   };
-  ipcMain.on(GAME_RENDERER_READY_CHANNEL, listener);
-  gameWindow.once("closed", () => {
-    ipcMain.removeListener(GAME_RENDERER_READY_CHANNEL, listener);
+  ipcMain.on(channel, listener);
+  window.once("closed", () => {
+    ipcMain.removeListener(channel, listener);
   });
 }

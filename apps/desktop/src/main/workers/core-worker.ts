@@ -18,9 +18,9 @@ import type {
 } from "./core-worker-protocol";
 import { filterForwardableLogs, extractSerialFromLog } from "./core-worker-protocol";
 import { DisplayLock } from "./display-lock";
+import { createScreenshotPng, type RgbaFrame } from "./frame-png";
 import { GameWindowPort } from "./game-window-port";
 import { listSaveStates, writeSaveState } from "./save-state-files";
-import type { RgbaFrame } from "./save-state-thumbnail";
 
 // ---------------------------------------------------------------------------
 // State
@@ -31,10 +31,12 @@ let isRunning = false;
 let isPaused = false;
 let serialDetected = false;
 let loopTimer: ReturnType<typeof setTimeout> | null = null;
+let loopImmediate: ReturnType<typeof setImmediate> | null = null;
 
-// Last frame handed to the renderer, kept for save state thumbnails.
+// Last frame handed to the renderer, kept for screenshots and save
+// state thumbnails.
 // getVideoFrame() returns a fresh copy and null once consumed, so the loop
-// stores the reference (no copy) and saves read it from here.
+// stores the reference (no copy) and both read it from here.
 let lastFrame: RgbaFrame | null = null;
 
 // Paths received from main process during init
@@ -188,20 +190,19 @@ function loadState(slot: number): void {
 // Screenshot
 // ---------------------------------------------------------------------------
 
-function takeScreenshot(outputPath?: string): string {
+async function takeScreenshot(outputPath?: string): Promise<string> {
   if (!native) {
     throw new Error("No core loaded");
   }
 
-  const frame = native.getVideoFrame();
-  if (!frame) {
+  if (!lastFrame) {
     throw new Error("No frame available");
   }
 
-  const dir = screenshotDir;
-  fs.mkdirSync(dir, { recursive: true });
-  const filePath = outputPath || path.join(dir, `screenshot-${Date.now()}.raw`);
-  fs.writeFileSync(filePath, Buffer.from(frame.data.buffer));
+  const filePath = outputPath || path.join(screenshotDir, `screenshot-${Date.now()}.png`);
+  const png = await createScreenshotPng(lastFrame);
+  await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+  await fs.promises.writeFile(filePath, png);
   return filePath;
 }
 
@@ -397,23 +398,24 @@ function startEmulationLoop(): void {
     }
 
     // Normal (1x) mode: precise hybrid sleep+spin timing
-    const now = performance.now();
-    const remaining = nextFrameTime - now;
-
-    if (remaining <= 0) {
-      // We're already past the deadline — run immediately
-      singleTick();
-    } else if (remaining <= SPIN_THRESHOLD_MS) {
-      // Close enough to deadline — spin-wait for precision
+    const tick = () => {
       spinUntil(nextFrameTime);
       singleTick();
-    } else {
+    };
+    const sleepMs = nextFrameTime - performance.now() - SPIN_THRESHOLD_MS;
+    if (sleepMs > 0) {
       // Sleep for most of the remaining time, then spin the rest
-      const sleepMs = Math.max(0, remaining - SPIN_THRESHOLD_MS);
-      loopTimer = setTimeout(() => {
-        spinUntil(nextFrameTime);
-        singleTick();
-      }, sleepMs);
+      loopTimer = setTimeout(tick, sleepMs);
+    } else {
+      // Too close to the deadline to sleep, or past it. Still return to the
+      // event loop first: calling tick() here would recurse for as long as the
+      // core stays this slow, overflowing the stack and holding up commands,
+      // input and refresh timestamps. A timer would add at least 1 ms. Go
+      // around twice, because a message that arrived during the last frame can
+      // take two passes to be handled, and would otherwise wait another frame.
+      loopImmediate = setImmediate(() => {
+        loopImmediate = setImmediate(tick);
+      });
     }
   };
 
@@ -551,7 +553,8 @@ function startEmulationLoop(): void {
 
     // Run the next frame just before a display refresh when the lock applies.
     const epoch = epochNow();
-    const next = speedMultiplier === 1 ? displayLock.nextRun(epoch) : null;
+    const next =
+      speedMultiplier === 1 ? displayLock.nextRun(performance.timeOrigin + now, epoch) : null;
     scheduledRefresh = next?.refreshAt;
     if (next) {
       nextFrameTime = next.runAt - performance.timeOrigin;
@@ -576,9 +579,17 @@ function spinUntil(targetTime: number): void {
 
 function stopEmulationLoop(): void {
   isRunning = false;
+  cancelNextTick();
+}
+
+function cancelNextTick(): void {
   if (loopTimer !== null) {
     clearTimeout(loopTimer);
     loopTimer = null;
+  }
+  if (loopImmediate !== null) {
+    clearImmediate(loopImmediate);
+    loopImmediate = null;
   }
 }
 
@@ -619,10 +630,7 @@ function handleMessage(command: WorkerCommand): void {
       // new speed mode (batch for fast-forward, precise for 1x).
       // stopEmulationLoop sets isRunning=false, so restore it after.
       if (wasRunning) {
-        if (loopTimer !== null) {
-          clearTimeout(loopTimer);
-          loopTimer = null;
-        }
+        cancelNextTick();
       }
       speedMultiplier = newMultiplier;
       send({ type: "speedChanged", multiplier: speedMultiplier });
@@ -677,18 +685,16 @@ function handleMessage(command: WorkerCommand): void {
       break;
 
     case "screenshot":
-      try {
-        const screenshotPath = takeScreenshot(command.outputPath);
-        sendResponse(command.requestId, true, undefined, {
-          path: screenshotPath,
-        });
-      } catch (error) {
-        sendResponse(
-          command.requestId,
-          false,
-          error instanceof Error ? error.message : String(error),
-        );
-      }
+      takeScreenshot(command.outputPath).then(
+        (screenshotPath) =>
+          sendResponse(command.requestId, true, undefined, { path: screenshotPath }),
+        (error: unknown) =>
+          sendResponse(
+            command.requestId,
+            false,
+            error instanceof Error ? error.message : String(error),
+          ),
+      );
       break;
 
     case "cheatReset":

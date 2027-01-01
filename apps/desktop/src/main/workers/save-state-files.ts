@@ -11,7 +11,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { NativeLibretroCore, SaveStateMetadata } from "./core-worker-protocol";
-import { createThumbnailPng, type RgbaFrame } from "./save-state-thumbnail";
+import { createThumbnailPng, type RgbaFrame } from "./frame-png";
 
 export type SaveStateCore = Pick<
   NativeLibretroCore,

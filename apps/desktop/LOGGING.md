@@ -23,7 +23,6 @@ Each subsystem has a named scope so you can filter logs by source:
 | `library`    | `libraryLog`    | `LibraryService.ts` — ROM scanning, game ID hashing              |
 | `gameWindow` | `gameWindowLog` | `GameWindowManager.ts` — window lifecycle, emulation loop errors |
 | `core`       | `coreLog`       | `CoreManager.ts` — utility process core errors                   |
-| `retroarch`  | `retroArchLog`  | `RetroArchCore.ts` — RetroArch process stderr and UDP errors     |
 | `libretro`   | `libretroLog`   | `LibretroNativeCore.ts` — libretro core log callback messages    |
 
 ## Log levels

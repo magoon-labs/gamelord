@@ -193,6 +193,16 @@ describe("ScreenScraperClient", () => {
       await expect(client.fetchByHash("abc", "nes")).resolves.toBeNull();
       await expect(client.fetchByName("Mario", "nes")).resolves.toBeNull();
     });
+
+    it("reports a 431 to callers that ask for it, but still not a 404", async () => {
+      const options = { throwOnUnmatchedLimit: true };
+      respondWith(431);
+      await expect(client.fetchByHash("abc", "nes", options)).rejects.toMatchObject({
+        statusCode: 431,
+      });
+      respondWith(404);
+      await expect(client.fetchByHash("abc", "nes", options)).resolves.toBeNull();
+    });
   });
 
   describe("parseGameResponse", () => {
