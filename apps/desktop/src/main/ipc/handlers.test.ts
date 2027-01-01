@@ -270,6 +270,7 @@ beforeEach(() => {
       getCheatsForGame: vi.fn().mockReturnValue([]),
       isDatabasePresent: vi.fn().mockReturnValue(true),
       isDownloading: vi.fn().mockReturnValue(false),
+      dispose: vi.fn(),
       on: cheatEmitter.on.bind(cheatEmitter),
       emit: cheatEmitter.emit.bind(cheatEmitter),
     });
