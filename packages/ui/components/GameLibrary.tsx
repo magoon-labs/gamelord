@@ -58,6 +58,8 @@ import { searchByTitle } from "../utils/titleSearch";
 const VIRTUALIZATION_THRESHOLD = 100;
 
 export interface GameLibraryProps {
+  /** ID of the game whose cover art is flying to its window. Its card shows as empty. */
+  airborneGameId?: string | null;
   /** External store for per-game artwork sync phases. Each card subscribes to its own phase. */
   artworkSyncStore?: ArtworkSyncStore;
   className?: string;
@@ -67,7 +69,7 @@ export interface GameLibraryProps {
   /** ID of a game currently being launched. Shows shimmer on that card and disables others. */
   launchingGameId?: string | null;
   onGameOptions?: (game: Game) => void;
-  onPlayGame: (game: Game, cardRect?: DOMRect) => void;
+  onPlayGame: (game: Game) => void;
   /** Called when the user toggles the favorite heart on a card. */
   onToggleFavorite?: (game: Game) => void;
   /** Ref to the scrollable container (for virtualization). */
@@ -128,6 +130,7 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
   className,
   games,
   getMenuItems,
+  airborneGameId,
   launchingGameId,
   onGameOptions,
   onPlayGame,
@@ -638,6 +641,7 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
               return (
                 <GameCard
                   artworkSyncStore={artworkSyncStore}
+                  isAirborne={airborneGameId === game.id}
                   className={cn(
                     isEntering && "animate-card-enter",
                     isRevealing && "game-card-revealing",
@@ -698,6 +702,7 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
               return (
                 <GameCard
                   artworkSyncStore={artworkSyncStore}
+                  isAirborne={airborneGameId === game.id}
                   className={cn(
                     flipItem.animationState === "entering" && "animate-card-enter",
                     flipItem.animationState === "exiting" && "animate-card-exit",

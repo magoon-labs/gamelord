@@ -128,6 +128,7 @@ interface MockLibraryService {
 
 interface MockGameWindowManager {
   createNativeGameWindow: ReturnType<typeof vi.fn>;
+  prepareLaunchFlight: ReturnType<typeof vi.fn>;
   on: ReturnType<typeof vi.fn>;
   [key: string]: unknown;
 }
@@ -249,6 +250,7 @@ beforeEach(() => {
     gameWindowManagerInstance = Object.assign(this, {
       // Returns the created BrowserWindow, whose id keys play sessions.
       createNativeGameWindow: vi.fn(() => ({ id: 0 })),
+      prepareLaunchFlight: vi.fn(() => null),
     }) as unknown as MockGameWindowManager;
     gameWindowManagerInstance.on = vi.fn(() => gameWindowManagerInstance);
     return gameWindowManagerInstance as unknown as GameWindowManager;
@@ -262,6 +264,7 @@ beforeEach(() => {
       getCheatsForGame: vi.fn().mockReturnValue([]),
       isDatabasePresent: vi.fn().mockReturnValue(true),
       isDownloading: vi.fn().mockReturnValue(false),
+      dispose: vi.fn(),
       on: cheatEmitter.on.bind(cheatEmitter),
       emit: cheatEmitter.emit.bind(cheatEmitter),
     });
@@ -439,10 +442,72 @@ describe("IPCHandlers", () => {
         fakeAvInfo,
         false,
         undefined,
-        undefined,
         true,
+        undefined,
       );
       expect(result).toEqual({ success: true });
+    });
+
+    describe("cover art flight", () => {
+      let flight: { destroy: ReturnType<typeof vi.fn>; takeoff: Promise<void> };
+      let takeOff: () => void;
+      const launch = () => getHandler("emulator:launch")(fakeEvent, fakeGame.romPath, "nes");
+
+      beforeEach(() => {
+        flight = {
+          destroy: vi.fn(),
+          takeoff: new Promise((resolve) => {
+            takeOff = resolve;
+          }),
+        };
+        const library = {} as BrowserWindowType;
+        vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(library);
+        vi.mocked(BrowserWindow).getFocusedWindow = vi.fn(() => library);
+        libraryServiceInstance.getGames.mockReturnValue([fakeGame]);
+        gameWindowManagerInstance.prepareLaunchFlight.mockReturnValue(flight);
+        emulatorManagerInstance.launchGame.mockResolvedValue(undefined);
+        emulatorManagerInstance.getCurrentEmulator.mockReturnValue({
+          ...Object.fromEntries(
+            ["Core", "Rom", "System", "Save", "Sram", "SaveStates"].flatMap((name) => [
+              [`get${name}Path`, vi.fn()],
+              [`get${name}Dir`, vi.fn()],
+            ]),
+          ),
+          hasAutoSave: vi.fn(() => false),
+        });
+      });
+
+      it("ends the flight when the launch fails", async () => {
+        emulatorManagerInstance.launchGame.mockRejectedValue(new Error("no core"));
+        expect(await launch()).toEqual({ success: false, error: "no core" });
+        expect(flight.destroy).toHaveBeenCalled();
+      });
+
+      it("ends the flight when the core fails to load", async () => {
+        vi.mocked(EmulationWorkerClient).mockImplementationOnce(function (
+          this: Record<string, unknown>,
+        ) {
+          return Object.assign(this, { init: vi.fn().mockRejectedValue(new Error("bad core")) });
+        } as unknown as () => EmulationWorkerClient);
+        expect(await launch()).toEqual({ success: false, error: "bad core" });
+        expect(flight.destroy).toHaveBeenCalled();
+      });
+
+      it("keeps the launch pending until the art leaves its card", async () => {
+        let isDone = false;
+        const result = (launch() as Promise<unknown>).then(() => {
+          isDone = true;
+        });
+        await vi.waitFor(() =>
+          expect(gameWindowManagerInstance.createNativeGameWindow).toHaveBeenCalled(),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(isDone).toBe(false);
+        takeOff();
+        await result;
+        // The game window owns the flight from here.
+        expect(flight.destroy).not.toHaveBeenCalled();
+      });
     });
 
     it("returns error when game is not found in library", async () => {

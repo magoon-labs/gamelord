@@ -10,6 +10,7 @@ import { CheatDatabaseService } from "../services/CheatDatabaseService";
 import { CheatPersistenceService } from "../services/CheatPersistenceService";
 import { ScreenScraperError } from "../services/ScreenScraperClient";
 import { GameWindowManager } from "../GameWindowManager";
+import type { LaunchFlight } from "../launchFlight";
 import type { AutoUpdaterService } from "../services/AutoUpdaterService";
 import { Game, GameSystem } from "../../types/library";
 import type { AmbiguousRomFile } from "../services/LibraryService";
@@ -120,8 +121,9 @@ export class IPCHandlers {
         systemId: string,
         emulatorId?: string,
         coreName?: string,
-        cardBounds?: { x: number; y: number; width: number; height: number },
       ) => {
+        /** The cover art flight, until a game window takes it over. */
+        let unusedFlight: LaunchFlight | null = null;
         try {
           // Find the game in the library to get full metadata
           const games = this.libraryService.getGames(systemId);
@@ -146,20 +148,9 @@ export class IPCHandlers {
             ipcLog.warn("Cheat database download failed:", error);
           });
 
-          // Convert renderer-relative card bounds to screen coordinates
-          let cardScreenBounds: { x: number; y: number; width: number; height: number } | undefined;
-          if (cardBounds) {
-            const senderWindow = BrowserWindow.fromWebContents(event.sender);
-            if (senderWindow) {
-              const windowBounds = senderWindow.getContentBounds();
-              cardScreenBounds = {
-                x: windowBounds.x + cardBounds.x,
-                y: windowBounds.y + cardBounds.y,
-                width: cardBounds.width,
-                height: cardBounds.height,
-              };
-            }
-          }
+          const library = BrowserWindow.fromWebContents(event.sender);
+          const flight = library && this.gameWindowManager.prepareLaunchFlight(library, game);
+          unusedFlight = flight;
 
           // Launch the emulator with optional specific core
           await this.emulatorManager.launchGame(romPath, systemId, emulatorId, coreName);
@@ -276,7 +267,6 @@ export class IPCHandlers {
             workerClient,
             avInfo,
             shouldResume,
-            cardScreenBounds,
             discPaths
               ? {
                   paths: discPaths,
@@ -285,15 +275,25 @@ export class IPCHandlers {
                 }
               : undefined,
             saveStatesSupported,
+            flight,
           );
+          unusedFlight = null;
 
           this.playSessions.set(gameWindow.id, { gameId: game.id, startedAt: Date.now() });
           await this.recordLastPlayed(game.id);
+
+          // The library shows the card as launching until this returns, so wait
+          // for the art to leave it.
+          if (!unusedFlight) {
+            await flight?.takeoff;
+          }
 
           return { success: true };
         } catch (error) {
           ipcLog.error("Failed to launch emulator:", error);
           return { success: false, error: errorMessage(error) };
+        } finally {
+          unusedFlight?.destroy();
         }
       },
     );
@@ -1004,6 +1004,7 @@ export class IPCHandlers {
     // async shutdown — the utility process can be torn down by Electron
     // before the shutdown handshake completes.
     this.emulatorManager.prepareForQuit();
+    this.cheatDatabaseService.dispose();
 
     // Game windows are only destroyed after cleanup resolves, too late for
     // their play sessions to be written before the process exits.
