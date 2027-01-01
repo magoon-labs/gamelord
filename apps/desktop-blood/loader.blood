@@ -1,0 +1,212 @@
+/// The library's slow work, done away from its window: looking through folders, fetching cores and
+/// unpacking games.
+namespace gamelord_player.loader
+
+/// Where things are kept.
+pub struct Places {
+    /// Cores this app downloaded.
+    cores: str
+    /// The Electron app's cores, used if they're there.
+    other_cores: str
+    /// Unpacked games.
+    games: str
+    /// Consoles' own files, which some cores need.
+    bios: str
+}
+
+pub enum Job {
+    Scan { root: str }
+    PickFolder
+    /// Get everything `game` needs.
+    Prepare { system: str, game: str }
+}
+
+pub enum News {
+    Scanned { root: str, found: gamelord_player.shelves.Found }
+    ScanDone { root: str }
+    /// The folder the user chose, or "" if they changed their mind.
+    Picked { folder: str }
+    PickFailed { message: str }
+    Progress { message: str }
+    Ready { core: str, rom: str, system: str, game: str }
+    Failed { message: str }
+}
+
+/// What went wrong, in words for the user.
+pub struct Problem { message: str }
+
+/// Does jobs until the channel closes. Several of these share it, so a long scan doesn't hold up a game.
+pub fn work(places: Places, jobs: std.sync.Receiver<Job>, news: std.sync.Sink<News>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed { .. } => return }
+        match move job {
+            .Scan { root } => {
+                gamelord_player.shelves.scan(root) { move found => news.send(News.Scanned { root: root.clone(), found }).is_ok() }
+                let _ = news.send(News.ScanDone { root })
+            }
+            .PickFolder => {
+                let _ = news.send(try { News.Picked { folder: pick_folder()? } } catch { Problem { message } => News.PickFailed { message } })
+            }
+            .Prepare { system, game } => {
+                let answer = scope { try { prepare(places, system, game, news, std.tasks.scope_token())? } catch { Problem { message } => News.Failed { message } } }
+                let _ = news.send(answer)
+            }
+        }
+    }
+}
+
+fn prepare(places: Places, system: str, game: str, news: std.sync.Sink<News>, stop: std.tasks.CancelToken) -> News needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    let name = gamelord_player.states.stem(game)
+    let .Some(s) = gamelord_player.systems.find(system) else { fail Problem { message: "$name is for a system GameLord doesn't know." } }
+    if !s.playable { fail Problem { message: "${s.name} games can't be played here yet. They need a graphics card, which this app can't give them so far." } }
+    if !exists(game) { fail Problem { message: "$name isn't there any more: $game. If it's on a network drive, check that you're connected." } }
+    for file in s.bios {
+        if exists("${places.bios}/$file") { continue }
+        let _ = try std.sys.Fs.make_dir_all(places.bios)
+        fail Problem { message: "${s.name} games need the console's BIOS, ${std.text.join(s.bios, " and ")}. Put them in ${places.bios} and try again." }
+    }
+    let core = find_core(places, s) ?? download_core(places.cores, s, news, stop)?
+    let rom = if gamelord_player.systems.extension(game) == "zip" && system != "arcade" {
+        let _ = news.send(News.Progress { message: "Unpacking $name…" })
+        unpack(places.games, s, game)?
+    } else { game.clone() }
+    News.Ready { core, rom, system: system.clone(), game: game.clone() }
+}
+
+fn exists(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } }
+
+/// An installed core for the system, the preferred one first.
+pub fn find_core(places: Places, system: gamelord_player.systems.System) -> Option<str> needs { std.sys.Fs } {
+    for name in system.cores {
+        for directory in [places.cores.clone(), places.other_cores.clone()] {
+            let path = "$directory/${name}_libretro.so"
+            if exists(path) { return .Some(path) }
+        }
+    }
+    .None
+}
+
+/// Downloads the system's preferred core from libretro's build server, as the Electron app does.
+/// Through curl, because Blood's own TLS isn't meant for real use yet and this fetches a program.
+fn download_core(directory: str, system: gamelord_player.systems.System, news: std.sync.Sink<News>, stop: std.tasks.CancelToken) -> str needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    let what = "the ${system.name} core"
+    let file = "${system.cores[0]}_libretro.so"
+    let platform = if std.os.host_arch_raw() == .Some(.Aarch64) { "linux/aarch64" } else { "linux/x86_64" }
+    let url = "https://buildbot.libretro.com/nightly/$platform/latest/$file.zip"
+    let archive = "$directory/$file.zip"
+    let _ = news.send(News.Progress { message: "Downloading $what…" })
+    try { std.sys.Fs.make_dir_all(directory)? } catch { std.sys.IoError { .. } => fail Problem { message: "Couldn't make the folder for cores: $directory" } }
+    defer { let _ = try std.sys.Fs.remove(archive) }
+    fetch(url, archive, what, stop) { megabytes => let _ = news.send(News.Progress { message: "Downloading $what… $megabytes MB" }) }?
+    let bytes = try { std.sys.Fs.read(archive)? } catch { std.sys.IoError { .. } => fail Problem { message: "The download of $what couldn't be read." } }
+    let contents = open(bytes) catch { _ => fail Problem { message: "The download of $what is damaged. Try again." } }
+    let .Some(at) = contents.find(file) else { fail Problem { message: "The download of $what doesn't have the core in it." } }
+    let core = contents.bytes_at(at, limits()) catch { _ => fail Problem { message: "The download of $what is damaged. Try again." } }
+    gamelord_player.files.replace("$directory/$file", core) catch { std.sys.IoError { .. } => fail Problem { message: "Couldn't save $what in $directory. Is the disk full?" } }
+    "$directory/$file"
+}
+
+/// Downloads `url` to `path`, and reports how far it is a few times a second.
+fn fetch(url: str, path: str, what: str, stop: std.tasks.CancelToken, progress: |str| -> ()) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    let command = std.sys.command("curl")
+    // Gives up on a connection that says nothing for 30 seconds.
+    for argument in ["--silent", "--show-error", "--fail", "--location", "--proto", "=https", "--connect-timeout", "15", "--speed-limit", "1", "--speed-time", "30", "--output", path.clone(), url.clone()] {
+        std.sys.arg(mut command, argument)
+    }
+    try {
+        let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, ..std.sys.SpawnOptions.piped() })?
+        while (child.wait_within(200000000) catch { std.sys.IoError { .. } => .Some(.Unknown) }) is .None {
+            if stop.is_cancelled() {
+                child.abort()
+                fail Problem { message: "Stopped." }
+            }
+            let size = try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => 0 }
+            if size > 0 { progress("${size / 1000000}.${size / 100000 % 10}") }
+        }
+        let output = child.close()?
+        if output.status != (std.sys.Exit.Code { code: 0 }) {
+            fail Problem { message: "Couldn't download $what. Check your internet connection and try again. (${output.stderr.trim()})" }
+        }
+    } catch {
+        std.sys.IoError { .. } => fail Problem { message: "Couldn't download $what: the program curl isn't installed." }
+        Problem { message } => fail Problem { message }
+    }
+}
+
+/// A game's archive can be as large as a Nintendo DS cartridge.
+fn limits() -> zip.Options {
+    zip.Options { max_archive_bytes: 1073741824, max_entry_bytes: 1073741824, max_inflated_bytes: 1073741824, max_inflate_bytes: 1073741824 }
+}
+
+fn open(bytes: [u8]) -> zip.Archive fails { zip.Error } { zip.Archive.from_bytes_with(bytes, limits())? }
+
+/// How many unpacked games to keep.
+const KEPT: u64 = 20
+
+/// The game inside a zip, unpacked unless it already is.
+fn unpack(directory: str, system: gamelord_player.systems.System, path: str) -> str needs { std.sys.Fs } fails { Problem } {
+    let name = gamelord_player.states.stem(path)
+    let folder = "$directory/${system.id} $name"
+    if game_in(folder, system) is .Some(game) { return game }
+    let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => fail Problem { message: "Couldn't read $name. If it's on a network drive, check that you're connected." } }
+    let files = read_files(bytes) catch { _ => fail Problem { message: "$name can't be unpacked. The zip is damaged, or of a kind GameLord can't open." } }
+    let fresh = "$folder.new"
+    try {
+        make_room(directory)?
+        if std.sys.Fs.exists(fresh)? { std.sys.Fs.remove_tree(fresh)? }
+        std.sys.Fs.make_dir_all(fresh)?
+        for (file, contents) in files { std.sys.Fs.write("$fresh/$file", contents)? }
+        std.sys.Fs.rename(fresh, folder)?
+    } catch {
+        std.sys.IoError { .. } => fail Problem { message: "Couldn't unpack $name to $directory. Is the disk full?" }
+    }
+    let .Some(game) = game_in(folder, system) else {
+        let _ = try std.sys.Fs.remove_tree(folder)
+        fail Problem { message: "There's no ${system.name} game in ${gamelord_player.states.file_name(path)}." }
+    }
+    game
+}
+
+/// Every file in an archive, without the folders it's in.
+fn read_files(bytes: [u8]) -> Vec<(str, Vec<u8>)> fails { zip.Error } {
+    let archive = open(bytes)?
+    let files: Vec<(str, Vec<u8>)> = Vec.new()
+    for i in 0..archive.entries().len {
+        let name = gamelord_player.states.file_name(archive.entries()[i].path)
+        if name != "" { files.push((name, archive.bytes_at(i, limits())?)) }
+    }
+    files
+}
+
+/// The first file in `folder` that is one of the system's games.
+fn game_in(folder: str, system: gamelord_player.systems.System) -> Option<str> needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { .. } => return .None }
+    for extension in system.extensions {
+        for entry in entries { if gamelord_player.systems.extension(entry.name) == extension { return .Some("$folder/${entry.name}") } }
+    }
+    .None
+}
+
+/// Deletes the games unpacked longest ago, so that there's room for one more.
+fn make_room(directory: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(directory)? { return }
+    let games: Vec<(i64, str)> = Vec.new()
+    for entry in std.sys.Fs.list(directory)? {
+        let path = "$directory/${entry.name}"
+        games.push((std.sys.Fs.stat(path)?.modified.ns, path))
+    }
+    games.sort_by { a, b => a.0.cmp(b.0) }
+    for i in 0..games.len() { if i + KEPT <= games.len() { std.sys.Fs.remove_tree(games[i].1)? } }
+}
+
+/// Asks for a folder in the desktop's own dialog. "" if the user closes it.
+fn pick_folder() -> str needs { std.sys.Process } fails { Problem } {
+    let command = std.sys.command("zenity")
+    for argument in ["--file-selection", "--directory", "--title=Add a folder of games"] { std.sys.arg(mut command, argument) }
+    try {
+        let output = std.sys.Process.run_status(command)?
+        if output.status == (std.sys.Exit.Code { code: 0 }) { output.stdout.trim().clone() } else { "" }
+    } catch {
+        std.sys.IoError { .. } => fail Problem { message: "Choosing a folder needs the program zenity, which isn't installed." }
+    }
+}
