@@ -187,9 +187,10 @@ describe("HomebrewService", () => {
       expect(mockAddGame).toHaveBeenCalledWith("/tmp/home/ROMs/NES/test-game.nes", "nes");
       expect(mockAddGame).toHaveBeenCalledWith("/tmp/home/ROMs/NES/test-golf.nes", "nes");
 
-      // Should update games with metadata and artwork
+      // Should update games with manifest title, metadata, and artwork
       expect(mockUpdateGame).toHaveBeenCalledTimes(2);
       expect(mockUpdateGame).toHaveBeenCalledWith("game1", {
+        title: "Test Game",
         coverArt: "artwork://game1.png",
         coverArtAspectRatio: 1.0,
         metadata: {
@@ -197,6 +198,17 @@ describe("HomebrewService", () => {
           description: "A test game",
           genre: "Action",
           players: 1,
+        },
+      });
+      expect(mockUpdateGame).toHaveBeenCalledWith("game2", {
+        title: "Test Golf",
+        coverArt: "artwork://game2.png",
+        coverArtAspectRatio: 0.714,
+        metadata: {
+          developer: "Golf Dev",
+          description: "A golf game",
+          genre: "Sports",
+          players: 2,
         },
       });
     });
@@ -264,6 +276,67 @@ describe("HomebrewService", () => {
       expect(mockUpdateGame).not.toHaveBeenCalled();
     });
 
+    it("overrides the filename-derived title with the manifest title", async () => {
+      mockReadFile.mockResolvedValueOnce(
+        JSON.stringify([
+          {
+            ...MANIFEST[0],
+            filename: "8bit-table-tennis.nes",
+            title: "8-Bit Table Tennis",
+          },
+        ]),
+      );
+      mockAddGame.mockResolvedValueOnce({ id: "game1", title: "8bit-table-tennis" });
+
+      await service.importHomebrewRoms();
+
+      expect(mockUpdateGame).toHaveBeenCalledWith("game1", {
+        title: "8-Bit Table Tennis",
+        coverArt: "artwork://game1.png",
+        coverArtAspectRatio: 1.0,
+        metadata: {
+          developer: "Test Dev",
+          description: "A test game",
+          genre: "Action",
+          players: 1,
+        },
+      });
+    });
+
+    it("omits title update when manifest title is blank or missing", async () => {
+      mockReadFile.mockResolvedValueOnce(
+        JSON.stringify([
+          { ...MANIFEST[0], title: "   " },
+          { ...MANIFEST[1], title: undefined },
+        ]),
+      );
+      mockAddGame.mockResolvedValueOnce({ id: "game1", title: "test-game" });
+      mockAddGame.mockResolvedValueOnce({ id: "game2", title: "test-golf" });
+
+      await service.importHomebrewRoms();
+
+      expect(mockUpdateGame).toHaveBeenNthCalledWith(1, "game1", {
+        coverArt: "artwork://game1.png",
+        coverArtAspectRatio: 1.0,
+        metadata: {
+          developer: "Test Dev",
+          description: "A test game",
+          genre: "Action",
+          players: 1,
+        },
+      });
+      expect(mockUpdateGame).toHaveBeenNthCalledWith(2, "game2", {
+        coverArt: "artwork://game2.png",
+        coverArtAspectRatio: 0.714,
+        metadata: {
+          developer: "Golf Dev",
+          description: "A golf game",
+          genre: "Sports",
+          players: 2,
+        },
+      });
+    });
+
     it("still imports game when artwork copy fails", async () => {
       mockReadFile.mockResolvedValueOnce(JSON.stringify([MANIFEST[0]]));
       mockAddGame.mockResolvedValueOnce({ id: "game1", title: "Test Game" });
@@ -274,8 +347,9 @@ describe("HomebrewService", () => {
 
       await service.importHomebrewRoms();
 
-      // Should still update with metadata (no coverArt fields)
+      // Should still update with title and metadata (no coverArt fields)
       expect(mockUpdateGame).toHaveBeenCalledWith("game1", {
+        title: "Test Game",
         metadata: {
           developer: "Test Dev",
           description: "A test game",
