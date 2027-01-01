@@ -34,11 +34,13 @@ const AUDIO_LATENCY_US: u32 = 64000
 /// How often a changed in-game save goes to disk, so a crash loses little.
 const BATTERY_INTERVAL_NS: u64 = 5000000000
 
-/// The ALSA output in `audio_out.c`.
+/// The ALSA output in `audio_out.c`, or the CoreAudio one in `audio_out_mac.c`.
 extern service AudioOut {
     fn open(sample_rate: u32, latency_us: u32) -> i32 = "gl_audio_out_open"
     fn write(samples: [i16]) = "gl_audio_out_write"
     fn delay() -> u32 = "gl_audio_out_delay"
+    /// 1.0 plays at the rate it was opened with. Only macOS needs it, where the display sets the pace.
+    fn set_speed(speed: f64) = "gl_audio_out_set_speed"
     fn underruns() -> u64 = "gl_audio_out_underruns"
     fn dropped() -> u64 = "gl_audio_out_dropped"
     fn close() = "gl_audio_out_close"
@@ -178,7 +180,7 @@ fn show_error(game: str, message: str) needs { ui.WindowHost } {
 }
 
 pub fn main() -> u8 {
-    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, gamelord_player.library.Program, gamelord_player.host.Libretro, AudioOut, ui.ImageEffectHost, ui.HdrHost, gamelord_player.gamepad.Gamepads } {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, gamelord_player.library.Program, gamelord_player.host.Libretro, AudioOut, gamelord_player.pacing.DisplayClock, ui.ImageEffectHost, ui.HdrHost, gamelord_player.gamepad.Gamepads } {
         let args = std.os.args()
         if args.is_empty() { return gamelord_player.library.run() }
         if args.len() < 2 {
@@ -210,6 +212,7 @@ pub fn main() -> u8 {
         defer gamelord_player.host.close()
         let core = gamelord_player.host.name()
         let frame_ns = (1000000000.0 / gamelord_player.host.fps()).to_u64()
+        let pacer = gamelord_player.pacing.Pacer { frame_ns }
         let samples: Vec<i16> = Vec.filled(4096, 0)
 
         let (battery, battery_notice) = gamelord_player.battery.open(states)
@@ -230,6 +233,10 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("warning: gamepads are unavailable")
         }
         defer gamelord_player.gamepad.Gamepads.close()
+        // What the device itself holds, and half of the output's own queue, so there is slack in both directions.
+        let device_delay = AudioOut.delay()
+        let wanted_delay = device_delay + (sample_rate * AUDIO_LATENCY_US.to_f64() / 2000000.0).to_u32()
+        let low_delay = if audio_error == 0 { device_delay + quiet_per_frame.to_u32() } else { 0 }
         let min_delay: u32 = std.u32.MAX
         let max_delay: u32 = 0
 
@@ -295,8 +302,9 @@ pub fn main() -> u8 {
             let lateness = now - state.next_frame_ns
             if lateness > frame_ns / 4 { late += 1 }
             if lateness > worst_late_ns { worst_late_ns = lateness }
-            // After a long stall, resynchronize instead of fast-forwarding to catch up.
-            state.next_frame_ns = if lateness > frame_ns * 4 { now + frame_ns } else { state.next_frame_ns + frame_ns }
+            let display = gamelord_player.pacing.display()
+            state.next_frame_ns = pacer.next(display, state.next_frame_ns, now)
+            AudioOut.set_speed(pacer.sound_speed(display, now, AudioOut.delay(), wanted_delay))
 
             // Controllers report whether or not the window is in front; only play when it is.
             let window = runner.window(ui.app.MAIN)
@@ -363,7 +371,10 @@ pub fn main() -> u8 {
             }
             runner.invalidate(ui.app.MAIN)
             let speed = if state.controls.paused || closing { 0 } else { state.controls.speed }
-            for _ in 0..speed { gamelord_player.host.run() }
+            let run_started = std.perf.now_ns()
+            let runs = if speed == 1 { pacer.runs(AudioOut.delay(), low_delay) } else { speed }
+            for _ in 0..runs { gamelord_player.host.run() }
+            pacer.took((std.perf.now_ns() - run_started) * speed.to_u64() / std.num.max(runs, 1).to_u64())
             loop {
                 let drained = gamelord_player.host.take_audio(mut samples)
                 // The game's sound only makes sense at normal speed, as in the Electron app.

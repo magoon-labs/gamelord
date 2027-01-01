@@ -57,7 +57,7 @@ Both apps open their library and play the same test game with a throwaway home f
 ## Known limits
 
 - The patches are for v0.0.26. Three of the six no longer apply cleanly to v0.0.29. Blood doesn't take outside pull requests.
-- On macOS there are no shaders, power animations, HDR or hidden pointer yet, and input delay is higher than the Electron app's on a 60 Hz display. #685 tracks the gaps.
+- On macOS there are no shaders, power animations, HDR or hidden pointer yet. #685 tracks the gaps.
 - On X11, key releases, the hidden cursor and HDR don't work.
 - Nintendo DS games run, but there's no touch input.
 - Not built: favorites, sorting, disc swapping, cheats, core options, multi-pass shaders and GPU-rendered cores.

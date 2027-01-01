@@ -1,0 +1,120 @@
+namespace gamelord_player.pacing
+
+const NES_NS: u64 = 16639267
+const HZ60_NS: u64 = 16661113
+
+fn at(ms: u64, period_ns: u64) -> Display { Display { refreshed_ns: ms * 1000000, period_ns } }
+
+/// Runs `count` frames that each start `late` after they're due, and returns the refreshes they're for.
+fn aims(mut pacer: Pacer, period_ns: u64, count: u64, late: fn(u64) -> u64) -> Vec<u64> {
+    let due: u64 = 1002000000
+    let result: Vec<u64> = []
+    for i in 0..count {
+        let now = due + late(i)
+        let refreshed = 1000000000 + (now - 1000000000) / period_ns * period_ns
+        due = pacer.next(Display { refreshed_ns: refreshed, period_ns }, due, now)
+        assert due > now
+        result.push((pacer.aim_ns - 1000000000) / period_ns)
+    }
+    result
+}
+
+fn repeats(aims: Vec<u64>, usual: u64) -> u64 {
+    let count: u64 = 0
+    for i in 1..aims.len() {
+        assert aims[i] > aims[i - 1]
+        if aims[i] - aims[i - 1] != usual { count += 1 }
+    }
+    count
+}
+
+test "a game close to the display's rate makes one frame for each refresh" {
+    let pacer = Pacer { frame_ns: NES_NS, cost_ns: 1000000 }
+    assert repeats(aims(mut pacer, HZ60_NS, 2000, { _i => 700000 }), 1) == 0
+}
+
+test "on a display twice as fast, a frame lasts two refreshes" {
+    let pacer = Pacer { frame_ns: NES_NS }
+    assert repeats(aims(mut pacer, HZ60_NS / 2, 2000, { _i => 300000 }), 2) == 0
+}
+
+test "being woken late every time moves the start, and costs at most one refresh" {
+    let pacer = Pacer { frame_ns: NES_NS }
+    assert repeats(aims(mut pacer, HZ60_NS, 20000, { i => 1400000 + i * 7919 % 1700 * 1000 }), 1) <= 1
+    assert pacer.late_ns > 2000000
+}
+
+test "only a game that follows the display makes up for missing sound" {
+    let pacer = Pacer { frame_ns: NES_NS }
+    assert pacer.runs(100, 800) == 1
+    let _ = pacer.next(at(1000, HZ60_NS), 1002000000, 1002000000)
+    assert pacer.runs(100, 800) == 2
+    assert pacer.runs(800, 800) == 1
+}
+
+test "a frame that stays in line is cleared with one refresh, and a display that's always slow is left alone" {
+    let pacer = Pacer { frame_ns: NES_NS }
+    let period = HZ60_NS
+    let due: u64 = 1002000000
+    let queued: u64 = 1
+    let skips: u64 = 0
+    for i in 0..6000u64 {
+        let before = pacer.aim_ns
+        due = pacer.next(Display { refreshed_ns: 1000000000 + (due - 1000000000) / period * period, period_ns: period, shown_ns: 5000000 + period * (1 + queued) }, due, due)
+        if before > 0 && pacer.aim_ns - before > period * 3 / 2 {
+            skips += 1
+            if i < 3000 { queued = 0 }
+        }
+        if i == 2999 {
+            assert skips == 1
+            queued = 1
+        }
+    }
+    assert skips <= 7
+}
+
+test "a frame that misses its refresh doesn't make the next ones wait" {
+    let pacer = Pacer { frame_ns: NES_NS }
+    let shown = aims(mut pacer, HZ60_NS, 20, { i => if i == 10 { 8000000 } else if i == 15 { 40000000 } else { 0 } })
+    assert shown[9] - shown[8] == 1
+    assert shown[10] - shown[9] == 2
+    assert shown[11] - shown[10] == 1
+    assert shown[15] - shown[14] == 4
+    assert shown[16] - shown[15] == 1
+}
+
+test "other rates, a hidden window, an unknown display and slow cores keep the game's clock" {
+    let nes = Pacer { frame_ns: NES_NS }
+    let now: u64 = 1005000000
+    assert nes.next(at(1000, 0), now, now) == now + NES_NS
+    assert nes.next(at(1000, 13333333), now, now) == now + NES_NS
+    assert nes.next(at(900, HZ60_NS), now, now) == now + NES_NS
+    let pal = Pacer { frame_ns: 20000000 }
+    assert pal.next(at(1000, HZ60_NS), now, now) == now + 20000000
+    let slow = Pacer { frame_ns: NES_NS, cost_ns: 10000000 }
+    assert slow.next(at(1000, HZ60_NS), now, now) == now + NES_NS
+}
+
+test "the game's clock catches up after a short delay, and starts over after a long one" {
+    let nes = Pacer { frame_ns: NES_NS }
+    assert nes.next(at(0, 0), 1000000000, 1020000000) == 1000000000 + NES_NS
+    assert nes.next(at(0, 0), 1000000000, 2000000000) == 2000000000 + NES_NS
+}
+
+test "a slow frame counts at once and is forgotten slowly" {
+    let pacer = Pacer { frame_ns: NES_NS }
+    pacer.took(6400000)
+    assert pacer.cost_ns == 6400000
+    pacer.took(0)
+    assert pacer.cost_ns == 6300000
+}
+
+test "sound follows the display's rate, and leans towards the wanted queue" {
+    let pacer = Pacer { frame_ns: NES_NS }
+    let display = at(1000, HZ60_NS)
+    let even = pacer.sound_speed(display, 1005000000, 3000, 3000)
+    assert even > 0.9986 && even < 0.9988
+    assert pacer.sound_speed(display, 1005000000, 4000, 3000) > even
+    assert pacer.sound_speed(display, 1005000000, 100, 3000) < even
+    assert pacer.sound_speed(at(1000, 0), 1005000000, 100, 3000) == 1.0
+}
