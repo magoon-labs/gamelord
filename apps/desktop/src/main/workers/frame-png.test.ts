@@ -1,10 +1,63 @@
 // @vitest-environment node
-import { describe, it, expect } from "vitest";
-import { createThumbnailPng } from "./save-state-thumbnail";
+import { performance } from "node:perf_hooks";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { createScreenshotPng, createThumbnailPng } from "./frame-png";
 import { decodePng, makeFrame, pixelAt } from "./png-test-helpers";
 
 const RED: [number, number, number] = [255, 0, 0];
 const BLUE: [number, number, number] = [0, 0, 255];
+
+describe("createScreenshotPng", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("keeps every pixel of the frame, in RGB order", async () => {
+    const colorAt = (x: number, y: number): [number, number, number] => [x * 80, y * 50, 7];
+    const image = decodePng(await createScreenshotPng(makeFrame(3, 5, colorAt)));
+
+    expect([image.width, image.height]).toEqual([3, 5]);
+    for (let y = 0; y < 5; y++) {
+      for (let x = 0; x < 3; x++) {
+        expect(pixelAt(image, x, y)).toEqual(colorAt(x, y));
+      }
+    }
+  });
+
+  it("keeps the native resolution of frames wider than a thumbnail", async () => {
+    const frame = makeFrame(640, 240, (x) => (x < 320 ? RED : BLUE));
+    const image = decodePng(await createScreenshotPng(frame));
+
+    expect([image.width, image.height]).toEqual([640, 240]);
+    expect(pixelAt(image, 319, 239)).toEqual(RED);
+    expect(pixelAt(image, 320, 239)).toEqual(BLUE);
+  });
+
+  it("copies a slow frame in slices, so other work runs in between", async () => {
+    // Each clock reading is 1 ms later, so every row uses up a whole slice.
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now++);
+    let turns = 0;
+    let done = false;
+    const countTurn = () => {
+      turns++;
+      if (!done) {
+        setImmediate(countTurn);
+      }
+    };
+    setImmediate(countTurn);
+
+    await createScreenshotPng(makeFrame(1, 200, () => RED));
+    done = true;
+
+    expect(turns).toBeGreaterThanOrEqual(200);
+  });
+
+  it("rejects a frame whose buffer is too small", async () => {
+    const frame = { data: new Uint8Array(10 * 10 * 4 - 1), width: 10, height: 10 };
+    await expect(createScreenshotPng(frame)).rejects.toThrow(/buffer/i);
+  });
+});
 
 describe("createThumbnailPng", () => {
   describe("invalid frames", () => {

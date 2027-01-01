@@ -205,6 +205,11 @@ jobs:
             save-cache: "true"
           - os: ubuntu-latest
             save-cache: "false"
+          # Not a required check. Don't cache dependencies here: pnpm's junctions
+          # don't survive the node_modules cache, and restoring the pnpm store
+          # takes longer (12s) than the downloads it avoids (7s).
+          - os: windows-latest
+            save-cache: "false"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -218,8 +223,10 @@ jobs:
           save-cache: ${{ matrix.save-cache }}
 
       - name: Build native addon
-        working-directory: apps/desktop/native
-        run: npx node-gyp rebuild
+        working-directory: apps/desktop
+        # npx intermittently resolves pnpm's bin shims to a wrong path on
+        # Windows (#620), so build through pnpm's script runner instead.
+        run: pnpm run build:native
 
   native-addon-skip:
     name: Native Addon Build (${{ matrix.os }})
@@ -227,7 +234,7 @@ jobs:
     if: needs.changes.outputs.native != 'true'
     strategy:
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        os: [macos-latest, ubuntu-latest, windows-latest]
     runs-on: ubuntu-latest
     steps:
       - run: echo "No native addon changes detected — skipping"

@@ -1,6 +1,7 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, type Rectangle } from "electron";
 import { SENTRY_ENABLED_ARG } from "./types/sentry";
 import { GAME_FRAME_PORT_MESSAGE } from "./types/gameFramePort";
+import { REDUCED_MOTION_ARG } from "./types/launchFlight";
 
 // Hands the worker's video, audio and input port to the page. It goes through
 // window.postMessage because contextBridge would copy every frame.
@@ -12,13 +13,8 @@ ipcRenderer.on("game:frame-port", (event) => {
 contextBridge.exposeInMainWorld("gamelord", {
   // Emulator management
   emulator: {
-    launch: (
-      romPath: string,
-      systemId: string,
-      emulatorId?: string,
-      coreName?: string,
-      cardBounds?: { x: number; y: number; width: number; height: number },
-    ) => ipcRenderer.invoke("emulator:launch", romPath, systemId, emulatorId, coreName, cardBounds),
+    launch: (romPath: string, systemId: string, emulatorId?: string, coreName?: string) =>
+      ipcRenderer.invoke("emulator:launch", romPath, systemId, emulatorId, coreName),
     stop: () => ipcRenderer.invoke("emulator:stop"),
     getAvailable: () => ipcRenderer.invoke("emulator:getAvailable"),
     isRunning: () => ipcRenderer.invoke("emulator:isRunning"),
@@ -90,6 +86,7 @@ contextBridge.exposeInMainWorld("gamelord", {
   tick: () => ipcRenderer.invoke("game:tick"),
 
   notifyGameWindowReady: () => ipcRenderer.send("game:renderer-ready"),
+  notifyLaunchCoverPainted: () => ipcRenderer.send("game:cover-painted"),
 
   // Event listeners
   on: (channel: string, callback: (...args: Array<unknown>) => void) => {
@@ -107,11 +104,9 @@ contextBridge.exposeInMainWorld("gamelord", {
       "emulator:discChanged",
       "emulator:terminated",
       "game:loaded",
-      "game:mode",
       "game:av-info",
       "game:save-states-supported",
       "game:disc-info",
-      "overlay:show-controls",
       "core:downloadProgress",
       "cheats:downloadProgress",
       "library:scanProgress",
@@ -125,6 +120,9 @@ contextBridge.exposeInMainWorld("gamelord", {
       "game:prepare-close",
       "game:emulation-error",
       "game:ready-for-boot",
+      "launch-flight:start",
+      "launch-flight:locate-card",
+      "launch-flight:airborne",
       "theme:systemChanged",
       "menu:openSettings",
       "menu:scanLibrary",
@@ -149,13 +147,22 @@ contextBridge.exposeInMainWorld("gamelord", {
     ipcRenderer.removeAllListeners(channel);
   },
 
+  // Cover art flight from the library to the game window
+  launchFlight: {
+    // Sent by the library
+    cardLocated: (card: Rectangle | null) => ipcRenderer.send("launch-flight:card-located", card),
+    // Sent by launch-flight.html
+    ready: () => ipcRenderer.send("launch-flight:ready"),
+    started: () => ipcRenderer.send("launch-flight:started"),
+    landed: () => ipcRenderer.send("launch-flight:landed"),
+  },
+
   // Game window controls
   gameWindow: {
     minimize: () => ipcRenderer.send("game-window:minimize"),
     maximize: () => ipcRenderer.send("game-window:maximize"),
     close: () => ipcRenderer.send("game-window:close"),
     toggleFullscreen: () => ipcRenderer.send("game-window:toggle-fullscreen"),
-    setClickThrough: (value: boolean) => ipcRenderer.send("game-window:set-click-through", value),
     setTrafficLightVisible: (visible: boolean) =>
       ipcRenderer.send("game-window:set-traffic-light-visible", visible),
     readyToClose: () => ipcRenderer.send("game-window:ready-to-close"),
@@ -207,6 +214,9 @@ contextBridge.exposeInMainWorld("gamelord", {
   // Whether the main process initialized Sentry. The renderer SDK only starts
   // when this is true (see SENTRY_ENABLED_ARG).
   sentryEnabled: process.argv.includes(SENTRY_ENABLED_ARG),
+
+  // The OS reduced motion setting when this window opened, for game windows only.
+  prefersReducedMotion: process.argv.includes(REDUCED_MOTION_ARG),
 
   // Auto-updates
   updates: {

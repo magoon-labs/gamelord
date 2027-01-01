@@ -144,6 +144,46 @@ describe("DisplayLock", () => {
     expect(lock.state(last + 1).locked).toBe(false);
   });
 
+  it.each([
+    [60, 0.3],
+    [60, 10],
+    [120, 0.3],
+    [120, 10],
+  ])("at %s Hz, starts a core costing about %s ms once per 1/60 s", (hz, cost) => {
+    const lock = new DisplayLock(NES_FPS);
+    lock.recordRunCost(1);
+    let vsync = feed(lock, hz, 80);
+    let start = lock.nextRun(vsync + 1)!.runAt;
+    for (let frame = 0; frame < 600; frame++) {
+      const ranFor = cost * (1 + 0.1 * Math.sin(frame));
+      while (vsync + 1000 / hz < start + ranFor) {
+        vsync += 1000 / hz;
+        lock.onVsync(vsync, false);
+      }
+      lock.recordRunCost(ranFor);
+      const next = lock.nextRun(start, start + ranFor)!;
+      expect(Math.abs(next.runAt - start - 1000 / 60)).toBeLessThan(1.5);
+      start = next.runAt;
+    }
+  });
+
+  it("starts a frame at once after a stall, for a refresh still to come", () => {
+    const lock = new DisplayLock(NES_FPS);
+    const last = feed(lock, 60, 60);
+    const { runAt } = lock.nextRun(last + 1)!;
+    const stalledUntil = runAt + 40;
+    const next = lock.nextRun(runAt, stalledUntil)!;
+    expect(next.runAt).toBeLessThan(stalledUntil);
+    expect(next.refreshAt).toBeGreaterThan(stalledUntil);
+  });
+
+  it("doesn't narrow the margin of a core it refused to lock", () => {
+    const lock = new DisplayLock(NES_FPS);
+    lock.recordRunCost(10);
+    const last = feed(lock, 60, 60 * 60 * 5);
+    expect(lock.state(last + 1)).toMatchObject({ locked: false, marginMs: 13 });
+  });
+
   it("reports audio at the rate the locked frames play", () => {
     const lock = new DisplayLock(NES_FPS);
     expect(lock.audioSampleRate(48_000, 0)).toBe(48_000);

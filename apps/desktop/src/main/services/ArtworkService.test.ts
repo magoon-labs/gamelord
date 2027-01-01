@@ -74,7 +74,14 @@ vi.mock("./ScreenScraperClient", async (importOriginal) => {
   };
 });
 
-import { ArtworkService, MAX_CONCURRENT_DOWNLOADS, RATE_LIMIT_DELAY_MS } from "./ArtworkService";
+import {
+  ArtworkService,
+  MAX_BACKFILL_FAILURES_IN_A_ROW,
+  MAX_BACKFILL_LOOKUPS_PER_LAUNCH,
+  MAX_CONCURRENT_DOWNLOADS,
+  RATE_LIMIT_DELAY_MS,
+} from "./ArtworkService";
+import { METADATA_FIELDS_VERSION } from "./metadataBackfill";
 import { ScreenScraperError } from "./ScreenScraperClient";
 import { LibraryService } from "./LibraryService";
 import type { Game } from "../../types/library";
@@ -1270,6 +1277,274 @@ describe("ArtworkService", () => {
 
       expect(lib.updateGame).toHaveBeenCalled();
       expect(lib.updateGameBatched).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("metadata backfill", () => {
+    const savedLogin = JSON.stringify({ screenscraper: { userId: "u", userPassword: "p" } });
+    const fullAnswer = {
+      title: "Found",
+      genre: "Platform",
+      players: 2,
+      rating: 0.8,
+      releaseDate: "1985-09-13",
+      romRegions: ["us"],
+      media: { boxArt2d: "https://example.com/box.png" },
+    };
+
+    /** Previously synced games with only a genre. */
+    function syncedGames(count: number): Array<Game> {
+      return Array.from({ length: count }, (_, i) =>
+        makeGame({
+          id: `g${i}`,
+          title: `Game ${i}`,
+          coverArt: `artwork://g${i}.png`,
+          metadata: { genre: "Original" },
+          romHashes: { crc32: "c", sha1: "s", md5: `md5-${i}` },
+        }),
+      );
+    }
+
+    /** Resolves once the backfill has run to its end, which always saves. */
+    async function backfillEnd(lib: LibraryService): Promise<void> {
+      await vi.waitFor(() => expect(lib.flushSave).toHaveBeenCalled());
+      await flushPromises();
+    }
+
+    function checkedIds(lib: LibraryService): Array<string> {
+      return lib
+        .getGames()
+        .filter((game) => game.metadataCheckedVersion === METADATA_FIELDS_VERSION)
+        .map((game) => game.id);
+    }
+
+    beforeEach(() => {
+      mockReadFile.mockResolvedValue(savedLogin);
+    });
+
+    it("fills missing fields, keeps existing ones and doesn't touch artwork", async () => {
+      const lib = createMockLibraryService(syncedGames(1));
+      const download = vi.spyOn(ArtworkService.prototype, "downloadArtwork");
+      const service = new ArtworkService(lib);
+      const updated = vi.fn();
+      service.on("gameUpdated", updated);
+      mockFetchByHash.mockResolvedValue(fullAnswer);
+
+      await backfillEnd(lib);
+
+      expect(lib.getGame("g0")).toMatchObject({
+        coverArt: "artwork://g0.png",
+        metadata: { genre: "Original", players: 2, rating: 0.8, releaseDate: "1985-09-13" },
+        romRegions: ["us"],
+      });
+      expect(mockFetchByHash).toHaveBeenCalledExactlyOnceWith("md5-0", "nes", {
+        throwOnUnmatchedLimit: true,
+      });
+      expect(mockFetchByName).not.toHaveBeenCalled();
+      expect(download).not.toHaveBeenCalled();
+      // The library window patches the card from this event
+      expect(updated).toHaveBeenCalledExactlyOnceWith({
+        gameId: "g0",
+        updates: {
+          metadata: { genre: "Original", players: 2, rating: 0.8, releaseDate: "1985-09-13" },
+          romRegions: ["us"],
+          system: "NES",
+        },
+      });
+      download.mockRestore();
+    });
+
+    it.each([
+      ["no match", null],
+      ["a match without the missing fields", { title: "Found", media: {} }],
+    ])("doesn't ask again on the next launch after %s", async (_name, answer) => {
+      const lib = createMockLibraryService(syncedGames(2));
+      mockFetchByHash.mockResolvedValue(answer);
+      const first = new ArtworkService(lib);
+      const updated = vi.fn();
+      first.on("gameUpdated", updated);
+      await backfillEnd(lib);
+      expect(mockFetchByHash).toHaveBeenCalledTimes(2);
+      expect(updated).not.toHaveBeenCalled();
+
+      const _second = new ArtworkService(lib);
+      await flushPromises();
+      expect(mockFetchByHash).toHaveBeenCalledTimes(2);
+    });
+
+    it("counts a sync that matched by hash as a check, but not one that matched by name", async () => {
+      const lib = createMockLibraryService([makeGame({ id: "hash" }), makeGame({ id: "name" })]);
+      const service = new ArtworkService(lib);
+      await flushPromises();
+      mockFetchByHash.mockResolvedValueOnce({ title: "Found", media: {}, romRegions: ["us"] });
+      mockFetchByName.mockResolvedValue({ title: "Found", media: {} });
+      await service.syncAllGames();
+      expect(checkedIds(lib)).toEqual(["hash"]);
+    });
+
+    it.each([
+      ["the per-minute limit", new ScreenScraperError("slow down", 429, "rate-limited")],
+      ["the daily limit", new ScreenScraperError("HTTP 430", 430, "quota-exceeded")],
+      ["the unrecognized ROM limit", new ScreenScraperError("HTTP 431", 431, "network-error")],
+      ["a rejected login", new ScreenScraperError("login", 403, "auth-failed")],
+      ["a refused app", new ScreenScraperError("refused", 403, "app-rejected")],
+      ["a busy server", new ScreenScraperError("busy", 401, "service-unavailable")],
+    ])("stops at %s and resumes on the next launch", async (_name, error) => {
+      const lib = createMockLibraryService(syncedGames(3));
+      mockFetchByHash.mockResolvedValueOnce(fullAnswer).mockRejectedValueOnce(error);
+      const _first = new ArtworkService(lib);
+      await backfillEnd(lib);
+      expect(mockFetchByHash).toHaveBeenCalledTimes(2);
+      // Without this option the client would report the unrecognized ROM limit as no match
+      expect(mockFetchByHash).toHaveBeenLastCalledWith(expect.any(String), "nes", {
+        throwOnUnmatchedLimit: true,
+      });
+      expect(checkedIds(lib)).toEqual(["g0"]);
+
+      mockFetchByHash.mockResolvedValue(fullAnswer);
+      const _second = new ArtworkService(lib);
+      await vi.waitFor(() => expect(checkedIds(lib)).toEqual(["g0", "g1", "g2"]));
+      expect(mockFetchByHash).toHaveBeenCalledTimes(4);
+    });
+
+    it("gives up when several lookups in a row fail", async () => {
+      const lib = createMockLibraryService(syncedGames(MAX_BACKFILL_FAILURES_IN_A_ROW + 2));
+      mockFetchByHash.mockRejectedValue(new ScreenScraperError("offline", 0, "network-error"));
+      const _service = new ArtworkService(lib);
+      await backfillEnd(lib);
+      expect(mockFetchByHash).toHaveBeenCalledTimes(MAX_BACKFILL_FAILURES_IN_A_ROW);
+      expect(checkedIds(lib)).toEqual([]);
+    });
+
+    it("skips past answers it can't read", async () => {
+      const unreadable = MAX_BACKFILL_FAILURES_IN_A_ROW + 1;
+      const lib = createMockLibraryService(syncedGames(unreadable + 1));
+      for (let i = 0; i < unreadable; i++) {
+        mockFetchByHash.mockRejectedValueOnce(new ScreenScraperError("bad", 0, "parse-error"));
+      }
+      mockFetchByHash.mockResolvedValue(fullAnswer);
+      const _service = new ArtworkService(lib);
+      await backfillEnd(lib);
+      expect(checkedIds(lib)).toEqual([`g${unreadable}`]);
+    });
+
+    it("looks up a limited number of games per launch", async () => {
+      const lib = createMockLibraryService(syncedGames(MAX_BACKFILL_LOOKUPS_PER_LAUNCH + 5));
+      mockFetchByHash.mockResolvedValue(null);
+      const _service = new ArtworkService(lib);
+      await vi.waitFor(() =>
+        expect(mockFetchByHash).toHaveBeenCalledTimes(MAX_BACKFILL_LOOKUPS_PER_LAUNCH),
+      );
+      await flushPromises();
+      expect(mockFetchByHash).toHaveBeenCalledTimes(MAX_BACKFILL_LOOKUPS_PER_LAUNCH);
+    });
+
+    it("waits for a sync the user starts, then carries on", async () => {
+      const games = [...syncedGames(2), makeGame({ id: "new", title: "New" })];
+      const lib = createMockLibraryService(games);
+      const order: Array<string> = [];
+      const pending = new Map<string, () => void>();
+      mockFetchByHash.mockImplementation((md5: string) => {
+        order.push(md5);
+        return new Promise((resolve) => pending.set(md5, () => resolve(null)));
+      });
+
+      const service = new ArtworkService(lib);
+      await vi.waitFor(() => expect(order).toEqual(["md5-0"]));
+
+      const sync = service.syncAllGames();
+      const newGameMd5 = makeGame().romHashes.md5;
+      await vi.waitFor(() => expect(order).toEqual(["md5-0", newGameMd5]));
+
+      // The lookup already in flight finishes, but the next one isn't sent
+      pending.get("md5-0")?.();
+      await flushPromises();
+      expect(order).toEqual(["md5-0", newGameMd5]);
+
+      pending.get(newGameMd5)?.();
+      await sync;
+      await vi.waitFor(() => expect(order).toEqual(["md5-0", newGameMd5, "md5-1"]));
+    });
+
+    it("waits for a single-game sync", async () => {
+      const lib = createMockLibraryService([...syncedGames(1), makeGame({ id: "new" })]);
+      let finish = () => {};
+      mockFetchByHash.mockImplementationOnce(
+        () => new Promise((resolve) => (finish = () => resolve(null))),
+      );
+      // Hold the backfill back until the sync has started
+      const service = new ArtworkService(lib);
+      service.setGameplayActive(true);
+      await flushPromises();
+      const sync = service.syncGame("new");
+      service.setGameplayActive(false);
+      await flushPromises();
+      expect(mockFetchByHash).toHaveBeenCalledTimes(1);
+
+      finish();
+      await sync;
+      await vi.waitFor(() =>
+        expect(mockFetchByHash).toHaveBeenLastCalledWith("md5-0", "nes", {
+          throwOnUnmatchedLimit: true,
+        }),
+      );
+    });
+
+    it("waits while a game is running, even when a sync ends meanwhile", async () => {
+      const lib = createMockLibraryService(syncedGames(1));
+      const service = new ArtworkService(lib);
+      service.setGameplayActive(true);
+      await service.syncAllGames();
+      await flushPromises();
+      expect(mockFetchByHash).not.toHaveBeenCalled();
+
+      service.setGameplayActive(false);
+      await vi.waitFor(() => expect(mockFetchByHash).toHaveBeenCalledTimes(1));
+    });
+
+    it("does nothing without a saved login or without developer credentials", async () => {
+      const lib = createMockLibraryService(syncedGames(1));
+      mockReadFile.mockResolvedValue("{}");
+      const _withoutLogin = new ArtworkService(lib);
+      await flushPromises();
+
+      mockReadFile.mockResolvedValue(savedLogin);
+      delete process.env.SCREENSCRAPER_DEV_ID;
+      const _withoutDevCredentials = new ArtworkService(lib);
+      await flushPromises();
+
+      expect(mockFetchByHash).not.toHaveBeenCalled();
+      expect(lib.updateGameBatched).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("rate limit", () => {
+    it("gives callers that wait at the same time separate slots", async () => {
+      vi.mocked(
+        (ArtworkService.prototype as unknown as { waitForRateLimit: MockInstance })
+          .waitForRateLimit,
+      ).mockRestore();
+      const service = new ArtworkService(createMockLibraryService());
+      await flushPromises();
+      const internals = service as unknown as {
+        sleep: MockInstance;
+        waitForRateLimit: () => Promise<void>;
+      };
+
+      vi.useFakeTimers({ now: 1_000_000 });
+      try {
+        await Promise.all([
+          internals.waitForRateLimit(),
+          internals.waitForRateLimit(),
+          internals.waitForRateLimit(),
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(internals.sleep.mock.calls).toEqual([
+        [RATE_LIMIT_DELAY_MS],
+        [2 * RATE_LIMIT_DELAY_MS],
+      ]);
     });
   });
 

@@ -207,6 +207,7 @@ export default defineConfig({
         input: {
           index: resolve(__dirname, "index.html"),
           "game-window": resolve(__dirname, "game-window.html"),
+          "launch-flight": resolve(__dirname, "launch-flight.html"),
         },
       },
     },

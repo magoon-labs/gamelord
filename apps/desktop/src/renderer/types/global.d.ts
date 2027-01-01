@@ -33,7 +33,6 @@ export interface GamelordAPI {
       systemId: string,
       emulatorId?: string,
       coreName?: string,
-      cardBounds?: { x: number; y: number; width: number; height: number },
     ) => Promise<{ success: boolean; error?: string }>;
     stop: () => Promise<{ success: boolean; error?: string }>;
     getAvailable: () => Promise<Array<unknown>>;
@@ -183,7 +182,6 @@ export interface GamelordAPI {
     maximize: () => void;
     close: () => void;
     toggleFullscreen: () => void;
-    setClickThrough: (value: boolean) => void;
     setTrafficLightVisible: (visible: boolean) => void;
     readyToClose: () => void;
   };
@@ -195,6 +193,14 @@ export interface GamelordAPI {
   sentryEnabled: boolean;
 
   notifyGameWindowReady: () => void;
+  prefersReducedMotion: boolean;
+  notifyLaunchCoverPainted: () => void;
+  launchFlight: {
+    cardLocated: (card: { x: number; y: number; width: number; height: number } | null) => void;
+    ready: () => void;
+    started: () => void;
+    landed: () => void;
+  };
 
   // Signal to the main process that the renderer has loaded and is ready to show.
   contentReady: () => void;

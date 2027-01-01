@@ -134,8 +134,15 @@ export class ScreenScraperClient {
   /**
    * Look up a game by ROM content hash.
    * Returns parsed game info or null if no match found.
+   *
+   * With `throwOnUnmatchedLimit`, a 431 is thrown instead of counting as no match,
+   * so a caller doing many lookups can stop once that daily limit is used up.
    */
-  async fetchByHash(md5: string, systemId: string): Promise<ScreenScraperGameInfo | null> {
+  async fetchByHash(
+    md5: string,
+    systemId: string,
+    { throwOnUnmatchedLimit = false }: { throwOnUnmatchedLimit?: boolean } = {},
+  ): Promise<ScreenScraperGameInfo | null> {
     const screenScraperSystemId = SYSTEM_ID_MAP[systemId];
     if (screenScraperSystemId === undefined) {
       return null;
@@ -158,7 +165,11 @@ export class ScreenScraperClient {
       const json = await this.httpGet(url);
       return this.parseGameResponse(json);
     } catch (error) {
-      if (error instanceof ScreenScraperError && NO_MATCH_STATUS_CODES.has(error.statusCode)) {
+      if (
+        error instanceof ScreenScraperError &&
+        NO_MATCH_STATUS_CODES.has(error.statusCode) &&
+        !(throwOnUnmatchedLimit && error.statusCode === 431)
+      ) {
         return null;
       }
       throw error;
