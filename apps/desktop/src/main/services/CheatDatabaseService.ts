@@ -3,11 +3,12 @@ import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as https from "node:https";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import type { IncomingMessage } from "node:http";
+import { pipeline } from "node:stream/promises";
 import type { CheatEntry, CheatSource } from "../../types/library";
-
-const execFileAsync = promisify(execFile);
+import { libraryLog } from "../logger";
+import { runInBackground } from "../utils/backgroundProcess";
+import { readFilesFromZip } from "../utils/zip";
 
 // ---------------------------------------------------------------------------
 // .cht parser (pure function, no side effects — easy to test)
@@ -232,6 +233,10 @@ export function ggToGameShark(code: GgRawCode): string {
   return `80${addrHex} ${replaceHex}`;
 }
 
+function isGgFile(fileName: string): boolean {
+  return fileName.toLowerCase().endsWith(".gg");
+}
+
 // ---------------------------------------------------------------------------
 // Code compatibility filtering
 // ---------------------------------------------------------------------------
@@ -389,20 +394,43 @@ const STALE_THRESHOLD_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 // CheatDatabaseService
 // ---------------------------------------------------------------------------
 
+/** The folder in `<userData>/cheats/` that lookups read for each source. */
+const LIVE_FOLDERS = {
+  libretro: "cht",
+  chtdb: "chtdb",
+  gamehacking: "gamehacking",
+} satisfies Record<CheatSource, string>;
+
+const CHEAT_SOURCES = Object.keys(LIVE_FOLDERS) as Array<CheatSource>;
+
+/** Matches a refresh's work folder, which is named `.refresh-<source>-<random>`. */
+const WORK_FOLDER_PATTERN = new RegExp(`^\\.refresh-(${CHEAT_SOURCES.join("|")})-`);
+
+/** Archives that versions before work folders left behind when they quit mid-refresh. */
+const LEGACY_ARCHIVES = new Set(["libretro-database.tar.gz", "chtdb.tar.gz"]);
+
+/** Give up on a download when no data arrives for this long. */
+const DOWNLOAD_IDLE_TIMEOUT_MS = 30_000;
+
 /**
  * Downloads and manages cheat databases:
  * - **libretro-database** — filename-matched .cht files for all systems
  * - **DuckStation chtdb** — serial-matched .cht files for PSX (GameShark format)
+ * - **gamehacking.org** — one .zip of .gg files per PSX game, read on lookup
  *
- * Both databases are downloaded as GitHub archives and extracted to
- * `<userData>/cheats/`. The chtdb database is stored separately under
- * `<userData>/cheats/chtdb/`. Results are merged with serial-matched
- * chtdb cheats taking priority for PSX games.
+ * Each source has its own live folder under `<userData>/cheats/`. A refresh
+ * builds the new copy in a work folder next to it and then swaps the two, so
+ * lookups always see one complete copy. The heavy file work runs in separate
+ * low-priority processes because a refresh starts when a game is launched.
  */
 export class CheatDatabaseService extends EventEmitter {
   private cheatsDir: string;
   private metadataPath: string;
-  private downloading = false;
+  private refresh: Promise<void> | null = null;
+  /** Paths being deleted, or waiting for it. */
+  private discarded = new Set<string>();
+  private discarding: Promise<void> = Promise.resolve();
+  private abortController = new AbortController();
 
   constructor() {
     super();
@@ -410,41 +438,177 @@ export class CheatDatabaseService extends EventEmitter {
     this.metadataPath = path.join(this.cheatsDir, "metadata.json");
   }
 
-  /** Ensure all cheat databases exist. Downloads if missing or stale. Non-blocking. */
-  async ensureDatabase(): Promise<void> {
-    if (this.downloading) {
+  /**
+   * Download any cheat database that is missing or stale. Never rejects,
+   * because cheats are optional. Calls made during a refresh share it.
+   */
+  ensureDatabase(): Promise<void> {
+    this.refresh ??= this.refreshStaleSources().finally(() => {
+      this.refresh = null;
+    });
+    return this.refresh;
+  }
+
+  /**
+   * Stop all background work, for quitting. The live cheats stay as they are,
+   * and the next session clears what was left unfinished.
+   */
+  dispose(): void {
+    this.abortController.abort();
+  }
+
+  private async refreshStaleSources(): Promise<void> {
+    const { signal } = this.abortController;
+    if (signal.aborted) {
       return;
     }
 
-    const libreFresh = this.isDatabaseFresh("libretro");
-    const chtdbFresh = this.isDatabaseFresh("chtdb");
-    const ghFresh = this.isDatabaseFresh("gamehacking");
+    this.recoverInterruptedRefreshes();
 
-    if (libreFresh && chtdbFresh && ghFresh) {
+    const staleSources = CHEAT_SOURCES.filter((source) => !this.isDatabaseFresh(source));
+    if (staleSources.length === 0) {
       return;
     }
+
+    this.emitProgress("downloading", 0);
+    const results = await Promise.allSettled(
+      staleSources.map((source) => this.refreshSource(source)),
+    );
+    if (signal.aborted) {
+      return;
+    }
+
+    const errors: Array<string> = [];
+    for (const [i, result] of results.entries()) {
+      if (result.status === "rejected") {
+        const { reason } = result;
+        errors.push(reason instanceof Error ? reason.message : String(reason));
+        libraryLog.warn(`Cheat database refresh failed (${staleSources[i]}):`, reason);
+      }
+    }
+    if (errors.length > 0) {
+      this.emitProgress("error", 0, errors.join("; "));
+    } else {
+      this.emitProgress("done", 100);
+    }
+  }
+
+  /** Build a source's new copy in a work folder, then make it live. */
+  private async refreshSource(source: CheatSource): Promise<void> {
+    await fs.promises.mkdir(this.cheatsDir, { recursive: true });
+    const workDir = await fs.promises.mkdtemp(path.join(this.cheatsDir, `.refresh-${source}-`));
 
     try {
-      // Download all stale databases in parallel
-      const downloads: Array<Promise<void>> = [];
-      if (!libreFresh) {
-        downloads.push(this.downloadLibretroDatabase());
+      const stagedDir = path.join(workDir, "staged");
+      await fs.promises.mkdir(stagedDir);
+
+      switch (source) {
+        case "libretro":
+          await this.stageLibretroDatabase(workDir, stagedDir);
+          break;
+        case "chtdb":
+          await this.stageChtdb(workDir, stagedDir);
+          break;
+        case "gamehacking":
+          await this.stageGamehacking(workDir, stagedDir);
+          break;
       }
-      if (!chtdbFresh) {
-        downloads.push(this.downloadChtdb());
+
+      if ((await fs.promises.readdir(stagedDir)).length === 0) {
+        throw new Error(`The ${source} download contained no cheats`);
       }
-      if (!ghFresh) {
-        downloads.push(this.downloadGamehacking());
-      }
-      this.downloading = true;
-      await Promise.all(downloads);
-    } catch (error) {
-      // Non-fatal — cheats are simply unavailable
-      const message = error instanceof Error ? error.message : String(error);
-      this.emitProgress("error", 0, message);
+      this.abortController.signal.throwIfAborted();
+      this.makeLive(source, workDir);
     } finally {
-      this.downloading = false;
+      this.discard(workDir);
     }
+  }
+
+  /**
+   * Swap a staged copy in for the live one. Both renames run in one synchronous
+   * step so that no lookup can run between them.
+   */
+  private makeLive(source: CheatSource, workDir: string): void {
+    const liveDir = path.join(this.cheatsDir, LIVE_FOLDERS[source]);
+    const previousDir = path.join(workDir, "previous");
+    const hadPrevious = fs.existsSync(liveDir);
+
+    if (hadPrevious) {
+      fs.renameSync(liveDir, previousDir);
+    }
+    try {
+      fs.renameSync(path.join(workDir, "staged"), liveDir);
+    } catch (error) {
+      if (hadPrevious) {
+        fs.renameSync(previousDir, liveDir);
+      }
+      throw error;
+    }
+
+    this.markDownloaded(source);
+  }
+
+  /** Restore or clear what a session that ended mid-refresh left behind. */
+  private recoverInterruptedRefreshes(): void {
+    let entries: Array<string>;
+    try {
+      entries = fs.readdirSync(this.cheatsDir);
+    } catch {
+      return; // Nothing downloaded yet
+    }
+
+    for (const entry of entries) {
+      const entryPath = path.join(this.cheatsDir, entry);
+      const source = entry.match(WORK_FOLDER_PATTERN)?.[1] as CheatSource | undefined;
+
+      if (source) {
+        // Only possible if the session ended between the two renames of a swap
+        const liveDir = path.join(this.cheatsDir, LIVE_FOLDERS[source]);
+        const previousDir = path.join(entryPath, "previous");
+        if (!fs.existsSync(liveDir) && fs.existsSync(previousDir)) {
+          try {
+            fs.renameSync(previousDir, liveDir);
+          } catch (error) {
+            libraryLog.warn(`Could not restore the ${source} cheats:`, error);
+            continue; // Don't delete the only copy
+          }
+        }
+      }
+
+      if (source || LEGACY_ARCHIVES.has(entry)) {
+        this.discard(entryPath);
+      }
+    }
+  }
+
+  /**
+   * Delete a path in the background, one at a time. The first refresh after an
+   * upgrade discards hundreds of thousands of files.
+   */
+  private discard(target: string): void {
+    if (this.discarded.has(target)) {
+      return;
+    }
+    this.discarded.add(target);
+    this.discarding = this.discarding.then(async () => {
+      const { signal } = this.abortController;
+      if (signal.aborted) {
+        return;
+      }
+      try {
+        if (process.platform === "win32") {
+          await fs.promises.rm(target, { recursive: true, force: true });
+        } else {
+          await runInBackground("rm", ["-rf", target], signal);
+        }
+      } catch (error) {
+        if (!signal.aborted) {
+          libraryLog.warn(`Could not delete old cheat files at ${target}:`, error);
+        }
+      } finally {
+        this.discarded.delete(target);
+      }
+    });
   }
 
   /**
@@ -553,8 +717,8 @@ export class CheatDatabaseService extends EventEmitter {
    * Look up cheats from gamehacking.org's MiSTer cheat packs.
    *
    * Matching strategy (in priority order):
-   * 1. Serial match — directory name matches the formatted serial (e.g. "SLUS-00551")
-   * 2. Title match — base title of directory name matches base title of ROM filename
+   * 1. Serial match — pack name matches the formatted serial (e.g. "SLUS-00551")
+   * 2. Title match — base title of pack name matches base title of ROM filename
    */
   private getCheatsFromGamehacking(
     systemId: string,
@@ -571,89 +735,113 @@ export class CheatDatabaseService extends EventEmitter {
       return [];
     }
 
-    let entries: Array<string>;
-    try {
-      entries = fs.readdirSync(systemDir);
-    } catch {
-      return [];
-    }
-
+    const packs = this.listGamehackingPacks(systemDir);
     const romNameNoExt = path.basename(romFilename, path.extname(romFilename));
     const formattedSerial = serial ? formatSerial(serial) : undefined;
     const romBase = baseTitle(romNameNoExt);
 
-    // Find the matching game directory
-    let matchDir: string | undefined;
+    let match: string | undefined;
 
-    for (const entry of entries) {
-      const entryPath = path.join(systemDir, entry);
-      try {
-        if (!fs.statSync(entryPath).isDirectory()) {
-          continue;
-        }
-      } catch {
-        continue;
-      }
-
+    for (const [name, packPath] of packs) {
       // Serial match (highest priority)
-      if (formattedSerial && entry.toUpperCase() === formattedSerial) {
-        matchDir = entryPath;
+      if (formattedSerial && name.toUpperCase() === formattedSerial) {
+        match = packPath;
         break;
       }
 
       // Title match
-      if (baseTitle(entry) === romBase) {
-        matchDir = entryPath;
+      if (baseTitle(name) === romBase) {
+        match = packPath;
         // Don't break — a serial match could still come
       }
     }
 
-    if (!matchDir) {
-      return [];
-    }
-
-    return this.readGgDirectory(matchDir);
+    return match ? this.readGamehackingPack(match) : [];
   }
 
   /**
-   * Read all .gg files from a directory and convert them to CheatEntry items.
-   * Each .gg file becomes one CheatEntry with the filename stem as description
-   * and all codes joined with `+`.
+   * List a system's cheat packs as [game name, path], sorted by name.
+   *
+   * A pack is a `<game>.zip`. Copies downloaded by older versions hold extracted
+   * `<game>/` folders instead, and both if extraction was cut short. The zip
+   * wins then, because the folder may be incomplete.
    */
-  private readGgDirectory(dirPath: string): Array<CheatEntry> {
-    let files: Array<string>;
+  private listGamehackingPacks(systemDir: string): Array<[string, string]> {
+    let entries: Array<fs.Dirent>;
     try {
-      files = fs.readdirSync(dirPath).filter((f) => f.toLowerCase().endsWith(".gg"));
+      entries = fs.readdirSync(systemDir, { withFileTypes: true });
     } catch {
       return [];
     }
 
+    const packs = new Map<string, string>();
+    for (const entry of entries) {
+      const entryPath = path.join(systemDir, entry.name);
+      if (entry.name.toLowerCase().endsWith(".zip")) {
+        packs.set(entry.name.slice(0, -4), entryPath);
+      } else if (entry.isDirectory() && !packs.has(entry.name)) {
+        packs.set(entry.name, entryPath);
+      }
+    }
+    return [...packs].sort(([a], [b]) => (a < b ? -1 : 1));
+  }
+
+  /**
+   * Convert a pack's .gg files to CheatEntry items. Each .gg file becomes one
+   * CheatEntry with the filename stem as description and all codes joined with `+`.
+   */
+  private readGamehackingPack(packPath: string): Array<CheatEntry> {
+    let files: Array<{ data: Buffer; fileName: string }>;
+    try {
+      files = packPath.toLowerCase().endsWith(".zip")
+        ? this.readZippedPack(packPath)
+        : this.readExtractedPack(packPath);
+    } catch {
+      return []; // Unreadable or corrupt pack
+    }
+
     const cheats: Array<CheatEntry> = [];
 
-    for (const file of files) {
-      try {
-        const buffer = fs.readFileSync(path.join(dirPath, file));
-        const rawCodes = parseGgBinary(buffer);
-        if (rawCodes.length === 0) {
-          continue;
-        }
-
-        const gsLines = rawCodes.map(ggToGameShark);
-        const description = path.basename(file, ".gg");
-
-        cheats.push({
-          index: cheats.length,
-          description,
-          code: gsLines.join("+"),
-          enabled: false,
-          source: "gamehacking" as CheatSource,
-        });
-      } catch {
-        // Skip unreadable files
+    for (const { data, fileName } of files) {
+      const rawCodes = parseGgBinary(data);
+      if (rawCodes.length === 0) {
+        continue;
       }
+
+      cheats.push({
+        index: cheats.length,
+        description: path.basename(fileName, ".gg"),
+        code: rawCodes.map(ggToGameShark).join("+"),
+        enabled: false,
+        source: "gamehacking" as CheatSource,
+      });
     }
 
     return cheats;
+  }
+
+  /**
+   * Read a zipped pack in the same order as an extracted one. Enabled cheats are
+   * saved by index, so a different order would switch on the wrong cheats. That
+   * means copying what `unzip` did to names on macOS and Windows: drop control
+   * characters, and keep only the last of the names that differ just in case.
+   */
+  private readZippedPack(zipPath: string): Array<{ data: Buffer; fileName: string }> {
+    const files = new Map<string, { data: Buffer; fileName: string }>();
+    for (const { data, fileName: rawName } of readFilesFromZip(fs.readFileSync(zipPath))) {
+      const fileName = rawName.replaceAll(/\p{Cc}/gu, "");
+      if (isGgFile(fileName)) {
+        files.set(fileName.toLowerCase(), { data, fileName });
+      }
+    }
+    return [...files.values()].sort((a, b) => (a.fileName < b.fileName ? -1 : 1));
+  }
+
+  private readExtractedPack(dirPath: string): Array<{ data: Buffer; fileName: string }> {
+    return fs
+      .readdirSync(dirPath)
+      .filter(isGgFile)
+      .map((fileName) => ({ data: fs.readFileSync(path.join(dirPath, fileName)), fileName }));
   }
 
   /**
@@ -698,11 +886,11 @@ export class CheatDatabaseService extends EventEmitter {
 
   /** Whether the database is currently being downloaded. */
   isDownloading(): boolean {
-    return this.downloading;
+    return this.refresh !== null;
   }
 
   /** Whether a specific database source has been downloaded and is not stale. */
-  private isDatabaseFresh(source: "libretro" | "chtdb" | "gamehacking"): boolean {
+  private isDatabaseFresh(source: CheatSource): boolean {
     if (!fs.existsSync(this.metadataPath)) {
       return false;
     }
@@ -737,276 +925,164 @@ export class CheatDatabaseService extends EventEmitter {
     return { lastDownloaded: 0 };
   }
 
-  /** Persist metadata to disk. */
-  private writeMetadata(metadata: CheatDatabaseMetadata): void {
-    fs.writeFileSync(this.metadataPath, JSON.stringify(metadata, null, 2));
+  /** Record that a source's live copy is new. */
+  private markDownloaded(source: CheatSource): void {
+    const metadata = this.readMetadata();
+    const now = Date.now();
+    switch (source) {
+      case "libretro":
+        metadata.lastDownloaded = now;
+        break;
+      case "chtdb":
+        metadata.chtdbLastDownloaded = now;
+        break;
+      case "gamehacking":
+        metadata.gamehackingLastDownloaded = now;
+        break;
+    }
+
+    const tempPath = `${this.metadataPath}.tmp`;
+    fs.writeFileSync(tempPath, JSON.stringify(metadata, null, 2));
+    fs.renameSync(tempPath, this.metadataPath);
   }
 
-  /** Download the libretro-database archive and extract the cht/ directory. */
-  private async downloadLibretroDatabase(): Promise<void> {
-    fs.mkdirSync(this.cheatsDir, { recursive: true });
+  /** Stage the cht/ folder of the libretro-database archive. */
+  private async stageLibretroDatabase(workDir: string, stagedDir: string): Promise<void> {
+    const tarballPath = path.join(workDir, "libretro-database.tar.gz");
+    await this.downloadFile(
+      "https://github.com/libretro/libretro-database/archive/refs/heads/master.tar.gz",
+      tarballPath,
+      // Other sources are much smaller, so only this one reports progress
+      (percent) => this.emitProgress("downloading", percent),
+    );
 
-    const tarballUrl =
-      "https://github.com/libretro/libretro-database/archive/refs/heads/master.tar.gz";
-
-    this.emitProgress("downloading", 0);
-
-    const tarballPath = path.join(this.cheatsDir, "libretro-database.tar.gz");
-
-    try {
-      await this.downloadFile(tarballUrl, tarballPath, (percent) => {
-        this.emitProgress("downloading", percent);
-      });
-
-      this.emitProgress("extracting", 85);
-
-      await this.extractTarball(tarballPath, this.cheatsDir, "*/cht/*");
-
-      const metadata = this.readMetadata();
-      metadata.lastDownloaded = Date.now();
-      this.writeMetadata(metadata);
-
-      this.emitProgress("done", 100);
-    } finally {
-      // Clean up tarball
-      try {
-        fs.unlinkSync(tarballPath);
-      } catch {
-        // Ignore
-      }
-    }
+    this.emitProgress("extracting", 85);
+    await this.extractTarball(tarballPath, stagedDir, "*/cht/*");
   }
 
-  /** Download the DuckStation chtdb archive and extract cheats/. */
-  private async downloadChtdb(): Promise<void> {
-    fs.mkdirSync(this.cheatsDir, { recursive: true });
-
-    const tarballUrl = "https://github.com/duckstation/chtdb/archive/refs/heads/master.tar.gz";
-
-    const tarballPath = path.join(this.cheatsDir, "chtdb.tar.gz");
-    const chtdbDir = path.join(this.cheatsDir, "chtdb");
-
-    try {
-      await this.downloadFile(tarballUrl, tarballPath, () => {
-        // Progress is reported by the libretro download — chtdb is small (~2MB)
-      });
-
-      fs.mkdirSync(chtdbDir, { recursive: true });
-
-      // Extract cheats/ directory, stripping the repo root + "cheats/" prefix
-      // so files land directly in chtdb/ as "SLUS-00551.cht" etc.
-      await execFileAsync("tar", [
-        "xzf",
-        tarballPath,
-        "--strip-components=2",
-        "--include=*/cheats/*",
-        "-C",
-        chtdbDir,
-      ]);
-
-      const metadata = this.readMetadata();
-      metadata.chtdbLastDownloaded = Date.now();
-      this.writeMetadata(metadata);
-    } finally {
-      try {
-        fs.unlinkSync(tarballPath);
-      } catch {
-        // Ignore
-      }
-    }
+  /** Stage the cheats/ folder of the DuckStation chtdb archive ("SLUS-00551.cht" etc.). */
+  private async stageChtdb(workDir: string, stagedDir: string): Promise<void> {
+    const tarballPath = path.join(workDir, "chtdb.tar.gz");
+    await this.downloadFile(
+      "https://github.com/duckstation/chtdb/archive/refs/heads/master.tar.gz",
+      tarballPath,
+    );
+    await this.extractTarball(tarballPath, stagedDir, "*/cheats/*");
   }
 
   /**
-   * Download gamehacking.org MiSTer cheat packs for all configured systems.
+   * Stage gamehacking.org's MiSTer cheat packs for all configured systems.
    *
-   * Flow:
-   * 1. Fetch the file listing from the MiSTer endpoint
-   * 2. Find the matching ZIP filename for each system (timestamped: mister_psx_YYYYMMDD.zip)
-   * 3. Download and extract each ZIP
-   * 4. Each outer ZIP contains per-game .zip files — extract those into per-game directories
+   * Each system has one timestamped archive (mister_psx_YYYYMMDD.zip) that holds
+   * a .zip per game. Those stay zipped: extracted, the PSX packs are more than
+   * 450,000 files, and a lookup only ever needs one game's.
    */
-  private async downloadGamehacking(): Promise<void> {
-    const ghDir = path.join(this.cheatsDir, "gamehacking");
-    fs.mkdirSync(ghDir, { recursive: true });
+  private async stageGamehacking(workDir: string, stagedDir: string): Promise<void> {
+    const listPath = path.join(workDir, "index.html");
+    await this.downloadFile(`${GAMEHACKING_BASE_URL}/?script=fetchcheats`, listPath);
+    const listing = await fs.promises.readFile(listPath, "utf8");
 
-    // Fetch the list of available ZIP files
-    const listUrl = `${GAMEHACKING_BASE_URL}/?script=fetchcheats`;
-    const listPath = path.join(ghDir, "index.html");
-
-    try {
-      await this.downloadFile(listUrl, listPath, () => {
-        // Small request, no progress needed
-      });
-
-      const listing = fs.readFileSync(listPath, "utf8");
-
-      for (const [systemId, systemCode] of Object.entries(GAMEHACKING_SYSTEM_CODES)) {
-        // Find the matching ZIP filename (e.g. "mister_psx_20260321.zip")
-        const pattern = new RegExp(`mister_${systemCode}_\\d{8}\\.zip`);
-        const match = listing.match(pattern);
-        if (!match) {
-          continue;
-        }
-
-        const zipFilename = match[0];
-        const zipUrl = `${GAMEHACKING_BASE_URL}/${zipFilename}?script=fetchcheats`;
-        const zipPath = path.join(ghDir, zipFilename);
-        const systemDir = path.join(ghDir, systemId);
-
-        try {
-          await this.downloadFile(zipUrl, zipPath, () => {
-            // Progress is reported by the libretro download
-          });
-
-          // Clear previous data for this system and re-extract
-          fs.rmSync(systemDir, { recursive: true, force: true });
-          fs.mkdirSync(systemDir, { recursive: true });
-
-          // Extract the outer ZIP
-          await execFileAsync("unzip", ["-o", "-q", zipPath, "-d", systemDir]);
-
-          // The outer ZIP contains per-game .zip files. Extract each into
-          // a directory named after the game, then remove the per-game ZIP.
-          await this.extractPerGameZips(systemDir);
-        } finally {
-          try {
-            fs.unlinkSync(zipPath);
-          } catch {
-            // Ignore
-          }
-        }
+    for (const systemCode of Object.values(GAMEHACKING_SYSTEM_CODES)) {
+      const zipFilename = listing.match(new RegExp(`mister_${systemCode}_\\d{8}\\.zip`))?.[0];
+      if (!zipFilename) {
+        throw new Error(`gamehacking.org lists no cheat pack for ${systemCode}`);
       }
 
-      const metadata = this.readMetadata();
-      metadata.gamehackingLastDownloaded = Date.now();
-      this.writeMetadata(metadata);
-    } finally {
-      try {
-        fs.unlinkSync(listPath);
-      } catch {
-        // Ignore
-      }
+      const zipPath = path.join(workDir, zipFilename);
+      await this.downloadFile(`${GAMEHACKING_BASE_URL}/${zipFilename}?script=fetchcheats`, zipPath);
+      await runInBackground(
+        "unzip",
+        ["-o", "-q", zipPath, "-d", path.join(stagedDir, systemCode)],
+        this.abortController.signal,
+      );
     }
   }
 
-  /**
-   * Extract per-game .zip files in a directory into subdirectories.
-   *
-   * Each `GameName.zip` is extracted into `GameName/` and the .zip is deleted.
-   * This pre-extraction avoids runtime unzip calls in getCheatsFromGamehacking.
-   */
-  private async extractPerGameZips(systemDir: string): Promise<void> {
-    const entries = fs.readdirSync(systemDir);
-    const zipFiles = entries.filter((e) => e.toLowerCase().endsWith(".zip"));
-
-    for (const zipFile of zipFiles) {
-      const zipPath = path.join(systemDir, zipFile);
-      const gameName = zipFile.slice(0, -4); // Strip .zip
-      const gameDir = path.join(systemDir, gameName);
-
-      try {
-        fs.mkdirSync(gameDir, { recursive: true });
-        await execFileAsync("unzip", ["-o", "-q", zipPath, "-d", gameDir]);
-      } catch {
-        // Skip games whose zip fails to extract
-      }
-
-      try {
-        fs.unlinkSync(zipPath);
-      } catch {
-        // Ignore
-      }
-    }
-  }
-
-  /** Download a file with progress tracking (follows redirects). */
-  private downloadFile(
+  /** Download a file, reporting whole-percent progress up to 85. */
+  private async downloadFile(
     url: string,
     dest: string,
-    onProgress: (percent: number) => void,
+    onProgress?: (percent: number) => void,
   ): Promise<void> {
+    const response = await this.openDownload(url);
+    const totalBytes = Number.parseInt(response.headers["content-length"] || "0", 10);
+    let downloadedBytes = 0;
+    let lastPercent = 0;
+
+    await pipeline(
+      response,
+      async function* (chunks: AsyncIterable<Buffer>) {
+        for await (const chunk of chunks) {
+          downloadedBytes += chunk.length;
+          const percent = totalBytes > 0 ? Math.round((downloadedBytes / totalBytes) * 85) : 0;
+          if (percent > lastPercent) {
+            lastPercent = percent;
+            onProgress?.(percent);
+          }
+          yield chunk;
+        }
+      },
+      fs.createWriteStream(dest),
+      { signal: this.abortController.signal },
+    );
+  }
+
+  /** Request a URL, following redirects, and resolve with the 200 response. */
+  private openDownload(url: string, redirectCount = 0): Promise<IncomingMessage> {
     return new Promise((resolve, reject) => {
-      const follow = (targetUrl: string, redirectCount: number): void => {
-        if (redirectCount > 5) {
-          reject(new Error("Too many redirects downloading cheat database"));
+      let activeResponse: IncomingMessage | undefined;
+
+      const request = https.get(url, { signal: this.abortController.signal }, (response) => {
+        const { statusCode = 0, headers } = response;
+
+        if (statusCode >= 300 && statusCode < 400) {
+          response.destroy();
+          if (!headers.location) {
+            reject(new Error("Redirect without Location header"));
+          } else if (redirectCount >= 5) {
+            reject(new Error("Too many redirects downloading cheat database"));
+          } else {
+            const target = new URL(headers.location, url).href;
+            resolve(this.openDownload(target, redirectCount + 1));
+          }
           return;
         }
 
-        https
-          .get(targetUrl, (response) => {
-            if (response.statusCode && response.statusCode >= 300 && response.statusCode < 400) {
-              response.destroy();
-              const location = response.headers.location;
-              if (!location) {
-                reject(new Error("Redirect without Location header"));
-                return;
-              }
-              follow(location, redirectCount + 1);
-              return;
-            }
+        if (statusCode !== 200) {
+          response.destroy();
+          reject(new Error(`HTTP ${statusCode} downloading cheat database`));
+          return;
+        }
 
-            if (response.statusCode !== 200) {
-              response.destroy();
-              reject(new Error(`HTTP ${response.statusCode} downloading cheat database`));
-              return;
-            }
+        activeResponse = response;
+        resolve(response);
+      });
 
-            const totalBytes = Number.parseInt(response.headers["content-length"] || "0", 10);
-            let downloadedBytes = 0;
-
-            const file = fs.createWriteStream(dest);
-
-            response.on("data", (chunk: Buffer) => {
-              downloadedBytes += chunk.length;
-              if (totalBytes > 0) {
-                onProgress(Math.round((downloadedBytes / totalBytes) * 85));
-              }
-            });
-
-            response.pipe(file);
-
-            file.on("finish", () => {
-              file.close();
-              resolve();
-            });
-
-            file.on("error", (error) => {
-              file.close();
-              try {
-                fs.unlinkSync(dest);
-              } catch {
-                // Ignore
-              }
-              reject(error);
-            });
-          })
-          .on("error", reject);
-      };
-
-      follow(url, 0);
+      request.on("error", reject);
+      request.setTimeout(DOWNLOAD_IDLE_TIMEOUT_MS, () => {
+        (activeResponse ?? request).destroy(new Error("Cheat database download timed out"));
+      });
     });
   }
 
   /**
-   * Extract a filtered subdirectory from a tarball.
-   *
-   * Uses the system `tar` command (available on macOS and Linux) to avoid
-   * adding a Node tar dependency. The --include flag filters to only the
-   * specified directory, and --strip-components removes the repo root prefix.
+   * Extract the files matching a pattern from a GitHub archive, without the
+   * repository and folder names in front of them. Uses the system `tar` to avoid
+   * adding a dependency. GNU tar (Linux) and bsdtar (macOS, Windows) take
+   * patterns differently.
    */
   private async extractTarball(
     tarballPath: string,
     destDir: string,
-    includePattern: string,
+    pattern: string,
   ): Promise<void> {
-    await execFileAsync("tar", [
-      "xzf",
-      tarballPath,
-      "--strip-components=1",
-      `--include=${includePattern}`,
-      "-C",
-      destDir,
-    ]);
+    const patternArgs =
+      process.platform === "linux" ? ["--wildcards", pattern] : [`--include=${pattern}`];
+    await runInBackground(
+      "tar",
+      ["-xzf", tarballPath, "-C", destDir, "--strip-components=2", ...patternArgs],
+      this.abortController.signal,
+    );
   }
 
   private emitProgress(

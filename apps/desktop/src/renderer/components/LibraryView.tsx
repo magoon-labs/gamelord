@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from "react"
 import {
   GameLibrary,
   Button,
+  COMPLETION_STATUS_OPTIONS,
   Badge,
   Input,
   AlertDialog,
@@ -22,8 +23,9 @@ import {
   type GameCardMenuItem,
   type ArtworkSyncPhase,
   type CommandAction,
+  type CompletionStatus,
 } from "@gamelord/ui";
-import { Plus, FolderOpen, RefreshCw, ImageDown, X } from "lucide-react";
+import { Check, Plus, FolderOpen, RefreshCw, ImageDown, X } from "lucide-react";
 import type { Game as AppGame, GameSystem } from "../../types/library";
 import type { ArtworkProgress } from "../../types/artwork";
 import type { GamelordAPI } from "../types/global";
@@ -46,13 +48,21 @@ interface CoreDownloadProgress {
 }
 
 export const LibraryView: React.FC<{
-  onPlayGame: (game: Game, cardRect?: DOMRect) => void;
+  onPlayGame: (game: Game) => void;
   getMenuItems?: (game: Game) => Array<GameCardMenuItem>;
   /** ID of a game currently being launched. Shows shimmer on that card and disables others. */
   launchingGameId?: string | null;
+  /** ID of the game whose cover art is flying to its window. */
+  airborneGameId?: string | null;
   /** Extra actions to show in the command palette (e.g. theme toggles from parent). */
   commandPaletteActions?: Array<CommandAction>;
-}> = ({ onPlayGame, getMenuItems, launchingGameId, commandPaletteActions = [] }) => {
+}> = ({
+  onPlayGame,
+  getMenuItems,
+  launchingGameId,
+  airborneGameId,
+  commandPaletteActions = [],
+}) => {
   const api = (window as unknown as { gamelord: GamelordAPI }).gamelord;
   const { play: playSfx } = useSfx();
   const playSfxRef = useRef(playSfx);
@@ -591,8 +601,8 @@ export const LibraryView: React.FC<{
   const idToGame = useMemo(() => new Map(games.map((g) => [g.id, g])), [games]);
 
   /** Delegate to the parent's onPlayGame so App.tsx can handle core selection. */
-  const handlePlayUiGame = (uiGame: UiGame, cardRect?: DOMRect) => {
-    onPlayGame(uiGame, cardRect);
+  const handlePlayUiGame = (uiGame: UiGame) => {
+    onPlayGame(uiGame);
   };
 
   const handleGameOptions = (game: AppGame) => {
@@ -629,6 +639,31 @@ export const LibraryView: React.FC<{
       api.library.updateGame(uiGame.id, { favorite: nextFavorite });
     },
     [idToGame, api, playSfx],
+  );
+
+  const handleSetCompletionStatus = useCallback(
+    (uiGame: UiGame, completionStatus: CompletionStatus) => {
+      // Optimistic in-place update so filters and card menus reflect the new status immediately.
+      setGames((prev) => prev.map((g) => (g.id === uiGame.id ? { ...g, completionStatus } : g)));
+      api.library.updateGame(uiGame.id, { completionStatus });
+    },
+    [api],
+  );
+
+  const mergedGetMenuItems = useCallback(
+    (uiGame: UiGame): Array<GameCardMenuItem> => {
+      const parentItems = getMenuItems?.(uiGame) ?? [];
+      const statusItems: Array<GameCardMenuItem> = COMPLETION_STATUS_OPTIONS.map((option) => {
+        const isActive = (uiGame.completionStatus ?? "not_started") === option.value;
+        return {
+          label: `Status: ${option.label}`,
+          icon: <Check className={cn("h-4 w-4", !isActive && "opacity-0")} />,
+          onClick: () => handleSetCompletionStatus(uiGame, option.value),
+        };
+      });
+      return [...statusItems, ...parentItems];
+    },
+    [getMenuItems, handleSetCompletionStatus],
   );
 
   const filteredGames = useMemo(
@@ -944,13 +979,12 @@ export const LibraryView: React.FC<{
         {filteredGames.length > 0 ? (
           <GameLibrary
             games={uiGames}
-            onPlayGame={(g, cardRect) => {
-              void handlePlayUiGame(g, cardRect);
-            }}
+            onPlayGame={handlePlayUiGame}
             onGameOptions={handleUiGameOptions}
-            getMenuItems={getMenuItems}
+            getMenuItems={mergedGetMenuItems}
             onToggleFavorite={handleToggleFavorite}
             artworkSyncStore={artworkSyncStore}
+            airborneGameId={airborneGameId}
             launchingGameId={launchingGameId}
             scrollContainerRef={scrollContainerRef}
             scrollKey={selectedSystem ?? "all"}

@@ -41,15 +41,23 @@ import {
 import type { Game } from "../../types/library";
 import type { GamelordAPI, VideoFrame } from "../types/global";
 import type { AVInfo } from "../../main/workers/core-worker-protocol";
-import type { FramePortMessage } from "../../main/workers/core-worker-protocol";
+import type {
+  FramePortMessage,
+  GameWindowPortMessage,
+} from "../../main/workers/core-worker-protocol";
+import { audioPlaybackRate } from "../lib/audio/playbackRate";
+import { FrameQueueDrain } from "../lib/frame-queue-drain";
+import { isBlackFrame } from "../lib/isBlackFrame";
+import { GameInput } from "../lib/input/game-input";
 import { GAME_FRAME_PORT_MESSAGE } from "../../types/gameFramePort";
 import { DevBranchBadge } from "./DevBranchBadge";
 import { EmulationErrorDialog } from "./EmulationErrorDialog";
-import { PowerAnimation } from "./animations";
+import { PowerOffAnimation, PowerOnAnimation } from "./animations";
 import { getDisplayType } from "../../types/displayType";
 import { useGamepad } from "../hooks/useGamepad";
+import { useKeyboardInput } from "../hooks/useKeyboardInput";
 import { useSfx } from "../hooks/useSfx";
-import { KEYBOARD_KEYS, retroButtonForKeyEvent } from "../lib/keyboard/keymap";
+import { KEYBOARD_KEYS } from "../lib/keyboard/keymap";
 
 /** Libretro button index → human-readable label for the controls overlay. */
 const RETRO_BUTTON_LABELS: Record<number, string> = {
@@ -81,7 +89,6 @@ export const GameWindow: React.FC = () => {
   const [showControls, setShowControls] = useState(false);
   const [selectedSlot, setSelectedSlot] = useState(0);
   const [saveStatesSupported, setSaveStatesSupported] = useState(true);
-  const [mode, setMode] = useState<"overlay" | "native">("native");
   const [volume, setVolume] = useState(() => {
     const saved = localStorage.getItem("gamelord:volume");
     return saved !== null ? Number.parseFloat(saved) : 0.5;
@@ -108,7 +115,8 @@ export const GameWindow: React.FC = () => {
     return mode === "on" || (mode === "auto" && isHdrCapable());
   });
   const [hdrFlash, setHdrFlash] = useState<string | null>(null);
-  const [isPoweringOn, setIsPoweringOn] = useState(false);
+  // The launch art covers the game until the window is revealed and powers on.
+  const [launchPhase, setLaunchPhase] = useState<"covered" | "powering-on" | "done">("covered");
   const [isPoweringOff, setIsPoweringOff] = useState(false);
   const [emulationError, setEmulationError] = useState<string | null>(null);
   const [speedMultiplier, setSpeedMultiplier] = useState(1);
@@ -164,12 +172,12 @@ export const GameWindow: React.FC = () => {
   }, [showControlsHint, dismissingControlsHint, dismissControlsHint]);
 
   // Memoize power animation callbacks so they have stable references.
-  // CRTAnimation's useEffect depends on `onComplete` — an inline arrow
+  // The power animations' effects depend on `onComplete` — an inline arrow
   // function would create a new reference on every parent re-render,
   // restarting the animation's timers each time GameWindow re-renders
-  // (e.g., when game:loaded, game:mode, or game:av-info events arrive
+  // (e.g., when game:loaded or game:av-info events arrive
   // and trigger state updates during the power-on sequence).
-  const handlePowerOnComplete = useCallback(() => setIsPoweringOn(false), []);
+  const handlePowerOnComplete = useCallback(() => setLaunchPhase("done"), []);
   const handlePowerOffComplete = useCallback(() => api.gameWindow.readyToClose(), [api]);
 
   // -------------------------------------------------------------------------
@@ -306,7 +314,11 @@ export const GameWindow: React.FC = () => {
   const audioNextTimeRef = useRef(0);
   const gainNodeRef = useRef<GainNode | null>(null);
   const pendingFrameRef = useRef<VideoFrame | null>(null);
-  /** Gate: don't render frames until the boot animation overlay is in place. */
+  /** The newest frame, drawn or not. */
+  const latestFrameRef = useRef<VideoFrame | null>(null);
+  // A frame meant for a display refresh was replaced before it was drawn.
+  const missedRefreshRef = useRef(false);
+  /** Gate: don't render frames until the cover is in place and the game's size is known. */
   const bootReadyRef = useRef(false);
   const rafIdRef = useRef<number>(0);
   const lastFrameTimeRef = useRef(0);
@@ -315,11 +327,15 @@ export const GameWindow: React.FC = () => {
 
   const [gameAspectRatio, setGameAspectRatio] = useState<number | null>(null);
 
-  // Gamepad polling — uses same api.gameInput() pipeline as keyboard
+  // Sends keyboard and gamepad input directly to the worker.
+  const [gameInput] = useState(() => new GameInput());
+
+  // Polls while paused too, so a button let go during a pause isn't still held
+  // when the game resumes.
   const { connectedCount: connectedGamepads } = useGamepad({
-    gameInput: api.gameInput,
-    gameInputAnalog: api.gameInputAnalog,
-    enabled: mode === "native" && !isPaused,
+    gameInput: gameInput.sendButton,
+    gameInputAnalog: gameInput.sendAnalog,
+    enabled: true,
   });
 
   // Ref to the latest updateCanvasSize — allows the IPC effect to call
@@ -427,8 +443,12 @@ export const GameWindow: React.FC = () => {
     } else if (audioNextTimeRef.current > now + MAX_LOOKAHEAD_S) {
       audioNextTimeRef.current = now + PRE_BUFFER_S;
     }
+    // Nudge the rate so the queue stays near the pre-buffer, instead of
+    // slowly draining into gaps as the clocks drift apart.
+    const rate = audioPlaybackRate(audioNextTimeRef.current - now, PRE_BUFFER_S);
+    source.playbackRate.value = rate;
     source.start(audioNextTimeRef.current);
-    audioNextTimeRef.current += buffer.duration;
+    audioNextTimeRef.current += buffer.duration / rate;
   }, []);
 
   useEffect(() => {
@@ -439,8 +459,6 @@ export const GameWindow: React.FC = () => {
     // multiple callbacks — causing audio to play 2-3x simultaneously
     // and animations to replay.
     api.removeAllListeners("game:loaded");
-    api.removeAllListeners("game:mode");
-    api.removeAllListeners("overlay:show-controls");
     api.removeAllListeners("emulator:paused");
     api.removeAllListeners("emulator:resumed");
     api.removeAllListeners("game:av-info");
@@ -467,25 +485,14 @@ export const GameWindow: React.FC = () => {
       void api.emulation.setFastForwardAudio(ffAudio);
     });
 
-    // Sent by the main process after the hero transition animation completes
-    // (or immediately if there is no hero transition).
+    // Sent by the main process once the cover has painted and any art flight
+    // has landed on it.
     api.on("game:ready-for-boot", () => {
-      bootReadyRef.current = true;
-      setIsPoweringOn(true);
-      playSfxRef.current("powerOn");
-    });
-
-    api.on("game:mode", (raw: unknown) => {
-      setMode(raw as "overlay" | "native");
-      // Controls start hidden; user reveals them by moving mouse
+      setLaunchPhase("powering-on");
     });
 
     api.on("game:save-states-supported", (raw: unknown) => {
       setSaveStatesSupported(raw as boolean);
-    });
-
-    api.on("overlay:show-controls", (raw: unknown) => {
-      setShowControls(raw as boolean);
     });
 
     api.on("emulator:paused", () => setIsPaused(true));
@@ -548,14 +555,19 @@ export const GameWindow: React.FC = () => {
           ? 4 / 3
           : avInfo.geometry.baseWidth / avInfo.geometry.baseHeight;
       setGameAspectRatio(coreAR > 0 ? coreAR : fallbackAR);
+      bootReadyRef.current = true;
     });
 
     const handleVideoFrame = (frameData: VideoFrame) => {
       // Buffer the frame immediately so the latest state is always available,
-      // but don't initialize the renderer or draw until the boot animation
-      // overlay is in place. This prevents the game content from flashing
-      // before the CRT/LCD power-on animation starts.
+      // but don't initialize the renderer or draw until the launch cover is in
+      // place. This prevents the game content from flashing before the
+      // CRT/LCD power-on animation starts.
+      if (pendingFrameRef.current?.targetTime !== undefined && rendererRef.current) {
+        missedRefreshRef.current = true;
+      }
       pendingFrameRef.current = frameData;
+      latestFrameRef.current = frameData;
 
       const canvas = canvasRef.current;
       if (!canvas || !bootReadyRef.current) {
@@ -582,7 +594,23 @@ export const GameWindow: React.FC = () => {
           // Start the rAF render loop — draws the latest buffered frame
           // each display vsync instead of rendering directly from IPC events.
           // Also measures FPS via exponential moving average of frame deltas.
+          const frameQueueDrain = new FrameQueueDrain();
           const renderLoop = (timestamp: number) => {
+            frameQueueDrain.onRefresh(timestamp);
+            // Report this refresh to the worker, which runs core frames just
+            // before refreshes. A frame drawn half a refresh or more after the
+            // one it was run for arrived late.
+            const refreshMs =
+              lastFrameTimeRef.current > 0 ? timestamp - lastFrameTimeRef.current : 1000 / 60;
+            const vsyncTime = performance.timeOrigin + timestamp;
+            const targetTime = pendingFrameRef.current?.targetTime;
+            const late =
+              missedRefreshRef.current ||
+              (targetTime !== undefined && vsyncTime - targetTime > refreshMs / 2);
+            missedRefreshRef.current = false;
+            const vsync: GameWindowPortMessage = { type: "vsync", time: vsyncTime, late };
+            framePort?.postMessage(vsync);
+
             if (lastFrameTimeRef.current > 0) {
               const delta = timestamp - lastFrameTimeRef.current;
               if (delta > 0) {
@@ -601,7 +629,10 @@ export const GameWindow: React.FC = () => {
             const frame = pendingFrameRef.current;
             if (frame && rendererRef.current) {
               pendingFrameRef.current = null;
-              rendererRef.current.renderFrame(frame);
+              const locked = frame.targetTime !== undefined;
+              if (!locked || !frameQueueDrain.shouldHoldBack()) {
+                rendererRef.current.renderFrame(frame);
+              }
             }
             rafIdRef.current = requestAnimationFrame(renderLoop);
           };
@@ -613,7 +644,8 @@ export const GameWindow: React.FC = () => {
       }
     };
 
-    // Video and audio arrive on a port connected directly to the worker.
+    // Video and audio arrive, and input leaves, on a port connected directly
+    // to the worker.
     let framePort: MessagePort | null = null;
     const handleFramePortMessage = ({ data }: MessageEvent<FramePortMessage>) => {
       if (data.type === "videoFrame") {
@@ -629,6 +661,7 @@ export const GameWindow: React.FC = () => {
       framePort?.close();
       [framePort] = event.ports;
       framePort.onmessage = handleFramePortMessage;
+      gameInput.connect(framePort);
     };
     window.addEventListener("message", handleWindowMessage);
 
@@ -641,8 +674,6 @@ export const GameWindow: React.FC = () => {
       window.removeEventListener("message", handleWindowMessage);
       framePort?.close();
       api.removeAllListeners("game:loaded");
-      api.removeAllListeners("game:mode");
-      api.removeAllListeners("overlay:show-controls");
       api.removeAllListeners("emulator:paused");
       api.removeAllListeners("emulator:resumed");
       api.removeAllListeners("game:av-info");
@@ -665,8 +696,8 @@ export const GameWindow: React.FC = () => {
     };
     // IPC listeners must only be registered once. updateCanvasSize is accessed
     // via ref to avoid re-registering listeners when gameAspectRatio changes.
-    // Dependencies intentionally limited to [api] (stable singleton).
-  }, [api]);
+    // Dependencies intentionally limited to [api, gameInput] (both stable).
+  }, [api, gameInput]);
 
   // Handle canvas resize for WebGL viewport.
   // ResizeObserver on the container is more reliable than window "resize"
@@ -731,53 +762,10 @@ export const GameWindow: React.FC = () => {
 
   // Sync traffic light visibility with controls overlay (hide during shutdown)
   useEffect(() => {
-    if (mode === "native") {
-      api.gameWindow.setTrafficLightVisible(showControls && !isPoweringOff);
-    }
-  }, [showControls, isPoweringOff, mode, api]);
+    api.gameWindow.setTrafficLightVisible(showControls && !isPoweringOff);
+  }, [showControls, isPoweringOff, api]);
 
-  // Keyboard input for native mode
-  useEffect(() => {
-    if (mode !== "native") {
-      return;
-    }
-
-    /** True when the event target is a text input (annotation fields, etc.). */
-    const isTypingInInput = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      return tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement)?.isContentEditable;
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (isTypingInInput(e)) {
-        return;
-      }
-      const buttonId = retroButtonForKeyEvent(e);
-      if (buttonId !== undefined) {
-        e.preventDefault();
-        api.gameInput(0, buttonId, true);
-      }
-    };
-
-    const handleKeyUp = (e: KeyboardEvent) => {
-      if (isTypingInInput(e)) {
-        return;
-      }
-      const buttonId = retroButtonForKeyEvent(e);
-      if (buttonId !== undefined) {
-        e.preventDefault();
-        api.gameInput(0, buttonId, false);
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("keyup", handleKeyUp);
-
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("keyup", handleKeyUp);
-    };
-  }, [mode, api]);
+  useKeyboardInput({ gameInput: gameInput.sendButton, enabled: true });
 
   const handlePauseResume = async () => {
     try {
@@ -853,7 +841,7 @@ export const GameWindow: React.FC = () => {
     await handleSetSpeed(nextSpeed);
   };
 
-  // Keyboard shortcuts (overlay mode or general)
+  // Keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
@@ -1009,7 +997,7 @@ export const GameWindow: React.FC = () => {
   // (since Electron drag regions swallow onMouseEnter/Leave events).
   const handleMouseMove = useCallback(
     (event: React.MouseEvent) => {
-      if (mode !== "native" || isPoweringOn || isPoweringOff) {
+      if (launchPhase !== "done" || isPoweringOff) {
         return;
       }
 
@@ -1038,84 +1026,77 @@ export const GameWindow: React.FC = () => {
       setShowControls(true);
       scheduleHide();
     },
-    [mode, isPoweringOn, isPoweringOff, scheduleHide, isPointInElement],
+    [launchPhase, isPoweringOff, scheduleHide, isPointInElement],
   );
 
-  const handleMouseLeave = useCallback(
-    (event: React.MouseEvent) => {
-      if (mode !== "native") {
-        return;
-      }
-      // Only hide when the cursor truly left the window. In Electron's
-      // frameless window the root div spans the full viewport, so check
-      // whether the leave coordinates are outside the visible area.
-      // Use <= 0 / >= dimension to catch the exact window edge (the
-      // original > 0 / < dimension missed cursors resting on the border).
-      const { clientX, clientY } = event;
-      const { innerWidth, innerHeight } = window;
-      if (clientX > 0 && clientX < innerWidth && clientY > 0 && clientY < innerHeight) {
-        return;
-      }
-      if (hideTimeoutRef.current) {
-        clearTimeout(hideTimeoutRef.current);
-      }
-      isOverControlsRef.current = false;
-      setShowControls(false);
-      setShowSpeedMenu(false);
-      setShowShaderMenu(false);
-      setShowSettingsMenu(false);
-    },
-    [mode],
-  );
+  const handleMouseLeave = useCallback((event: React.MouseEvent) => {
+    // Only hide when the cursor truly left the window. In Electron's
+    // frameless window the root div spans the full viewport, so check
+    // whether the leave coordinates are outside the visible area.
+    // Use <= 0 / >= dimension to catch the exact window edge (the
+    // original > 0 / < dimension missed cursors resting on the border).
+    const { clientX, clientY } = event;
+    const { innerWidth, innerHeight } = window;
+    if (clientX > 0 && clientX < innerWidth && clientY > 0 && clientY < innerHeight) {
+      return;
+    }
+    if (hideTimeoutRef.current) {
+      clearTimeout(hideTimeoutRef.current);
+    }
+    isOverControlsRef.current = false;
+    setShowControls(false);
+    setShowSpeedMenu(false);
+    setShowShaderMenu(false);
+    setShowSettingsMenu(false);
+  }, []);
 
   if (!game) {
     return null;
   }
 
-  const isNative = mode === "native";
   const displayType = getDisplayType(game.systemId);
 
   return (
     <div
-      className={`relative h-screen overflow-hidden ${isNative ? "bg-black" : "bg-transparent"}`}
-      style={{ cursor: isNative && !showControls ? "none" : undefined }}
+      className="relative h-screen overflow-hidden bg-black"
+      style={{ cursor: !showControls ? "none" : undefined }}
       onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
     >
       {/* Power-on animation (system-specific) */}
-      {isNative && isPoweringOn && (
-        <PowerAnimation
+      {launchPhase !== "done" && (
+        <PowerOnAnimation
           displayType={displayType}
-          direction="on"
+          coverArt={game.coverArt}
+          title={game.title}
+          reducedMotion={api.prefersReducedMotion}
+          started={launchPhase === "powering-on"}
+          onCoverPainted={api.notifyLaunchCoverPainted}
+          isPictureBlack={() => isBlackFrame(latestFrameRef.current)}
+          onIgnite={() => playSfxRef.current("powerOn")}
           onComplete={handlePowerOnComplete}
         />
       )}
 
       {/* Power-off / shutdown animation (system-specific) */}
-      {isNative && isPoweringOff && (
-        <PowerAnimation
-          displayType={displayType}
-          direction="off"
-          onComplete={handlePowerOffComplete}
-        />
+      {isPoweringOff && (
+        <PowerOffAnimation displayType={displayType} onComplete={handlePowerOffComplete} />
       )}
 
-      {/* Canvas container for native mode rendering */}
-      {isNative && (
-        <div ref={containerRef} className="absolute inset-0 flex items-center justify-center">
-          <canvas
-            ref={canvasRef}
-            style={{
-              imageRendering: shader === "default" ? "pixelated" : "auto",
-            }}
-            width={256}
-            height={240}
-          />
-        </div>
-      )}
+      {/* Canvas container */}
+      <div ref={containerRef} className="absolute inset-0 flex items-center justify-center">
+        <canvas
+          ref={canvasRef}
+          style={{
+            imageRendering: shader === "default" ? "pixelated" : "auto",
+          }}
+          width={256}
+          height={240}
+        />
+      </div>
 
       {/* FPS overlay */}
-      {isNative && showFps && (
+      {showFps && (
         <div className="absolute top-2 left-2 z-40 px-2 py-1 bg-black/60 rounded text-xs font-mono text-green-400 pointer-events-none select-none">
           {fps} FPS{rendererRef.current?.isHdrActive ? " · HDR" : ""}
         </div>
@@ -1131,7 +1112,7 @@ export const GameWindow: React.FC = () => {
       {/* Persistent drag region — always allows window dragging from the top
           edge, even when the visible controls overlay is hidden. Sits below the
           controls (z-40) so it doesn't intercept clicks on visible buttons. */}
-      {isNative && !isPoweringOff && (
+      {!isPoweringOff && (
         <div
           className="absolute top-0 left-0 right-0 h-8 z-40"
           style={{ WebkitAppRegion: "drag", cursor: "default" } as React.CSSProperties}
@@ -1667,6 +1648,7 @@ export const GameWindow: React.FC = () => {
           }
         }}
         bindings={filterBindingsForSystem(KEYBOARD_BINDINGS, game?.systemId)}
+        hasMultipleDiscs={discTotal > 1}
       />
 
       {/* Cheat panel overlay */}

@@ -60,6 +60,12 @@ export interface Game {
     players?: number;
     rating?: number;
   };
+  /**
+   * Which version of the metadata fields ScreenScraper was last asked about for
+   * this game (`METADATA_FIELDS_VERSION`). Keeps the background backfill from
+   * asking again for a field ScreenScraper has no value for.
+   */
+  metadataCheckedVersion?: number;
   /** Number of successful launches. Absent in libraries saved before it existed. */
   playCount?: number;
   playTime?: number;
