@@ -40,6 +40,7 @@ import { ipcMain, BrowserWindow, dialog, app } from "electron";
 import { EmulatorManager } from "../emulator/EmulatorManager";
 import { EmulationWorkerClient } from "../emulator/EmulationWorkerClient";
 import { resolveAddonPath } from "../emulator/resolveAddonPath";
+import { ArtworkService } from "../services/ArtworkService";
 import { LibraryService } from "../services/LibraryService";
 import { CheatDatabaseService } from "../services/CheatDatabaseService";
 import { CheatPersistenceService } from "../services/CheatPersistenceService";
@@ -1579,6 +1580,25 @@ describe("IPCHandlers", () => {
         emulatorEmitter.emit(emitterEvent, data);
         expect(sendMock).toHaveBeenCalledWith(ipcEvent, data);
       }
+    });
+
+    it("forwards backfilled metadata to the library window, not to game windows", () => {
+      const librarySend = vi.fn();
+      const gameSend = vi.fn();
+      const libraryWindow = { webContents: { send: librarySend } } as unknown as BrowserWindowType;
+      const gameWindow = { webContents: { send: gameSend } } as unknown as BrowserWindowType;
+      vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([libraryWindow, gameWindow]);
+      gameWindowManagerInstance.isGameWindow = vi.fn((window) => window === gameWindow);
+
+      const artworkService = vi.mocked(ArtworkService).mock.instances.at(-1);
+      const listener = vi
+        .mocked(artworkService!.on)
+        .mock.calls.find(([event]) => event === "gameUpdated")?.[1];
+      const update = { gameId: "game-1", updates: { metadata: { genre: "Puzzle" } } };
+      listener?.(update);
+
+      expect(librarySend).toHaveBeenCalledExactlyOnceWith("library:gameUpdated", update);
+      expect(gameSend).not.toHaveBeenCalled();
     });
 
     it("forwards events to multiple windows", () => {
