@@ -287,6 +287,11 @@ export function formatSerial(raw: string): string {
   return raw;
 }
 
+/** Normalise a cheat code so copies of it compare equal (lowercase, strip whitespace). */
+export function normalizeCheatCode(code: string): string {
+  return code.toLowerCase().replaceAll(/\s+/g, "");
+}
+
 /**
  * Strip all parenthetical groups (region tags, cheat device names, etc.)
  * and normalise whitespace to produce a base game title for fuzzy matching.
@@ -821,10 +826,10 @@ export class CheatDatabaseService extends EventEmitter {
   }
 
   /**
-   * Read a zipped pack in the same order as an extracted one. Enabled cheats are
-   * saved by index, so a different order would switch on the wrong cheats. That
-   * means copying what `unzip` did to names on macOS and Windows: drop control
-   * characters, and keep only the last of the names that differ just in case.
+   * Read a zipped pack in the same order as an extracted one. Older versions saved
+   * enabled cheats by position, so converting those needs the order they were saved
+   * in. That means copying what `unzip` did to names on macOS and Windows: drop
+   * control characters, and keep only the last of the names that differ just in case.
    */
   private readZippedPack(zipPath: string): Array<{ data: Buffer; fileName: string }> {
     const files = new Map<string, { data: Buffer; fileName: string }>();
@@ -859,12 +864,12 @@ export class CheatDatabaseService extends EventEmitter {
     // Build a set of normalised codes from the primary source
     const seenCodes = new Set<string>();
     for (const cheat of primary) {
-      seenCodes.add(this.normalizeCode(cheat.code));
+      seenCodes.add(normalizeCheatCode(cheat.code));
     }
 
     const merged = [...primary];
     for (const cheat of secondary) {
-      const norm = this.normalizeCode(cheat.code);
+      const norm = normalizeCheatCode(cheat.code);
       if (!seenCodes.has(norm)) {
         seenCodes.add(norm);
         merged.push({ ...cheat, index: merged.length });
@@ -872,11 +877,6 @@ export class CheatDatabaseService extends EventEmitter {
     }
 
     return merged;
-  }
-
-  /** Normalise a cheat code for deduplication (lowercase, strip whitespace). */
-  private normalizeCode(code: string): string {
-    return code.toLowerCase().replaceAll(/\s+/g, "");
   }
 
   /** Whether at least one database has been downloaded (may be stale). */
