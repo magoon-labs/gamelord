@@ -171,9 +171,10 @@ export class GameWindowManager extends EventEmitter {
     gameWindow.once("closed", endFlight);
 
     let isRevealed = false;
+    let isCancelled = false;
     const reveal = () => {
       clearTimeout(coverTimeout);
-      if (gameWindow.isDestroyed()) {
+      if (isCancelled || gameWindow.isDestroyed()) {
         return;
       }
       isRevealed = true;
@@ -184,6 +185,14 @@ export class GameWindowManager extends EventEmitter {
     // If the page fails, show the window anyway, so it can be closed and the art goes away.
     const coverTimeout = setTimeout(reveal, COVER_TIMEOUT_MS);
     gameWindow.webContents.once("render-process-gone", reveal);
+    // The window has keyboard focus before it's visible, so it can be closed mid-flight.
+    // It then stays hidden instead of powering on just to shut down.
+    gameWindow.once("close", () => {
+      if (!isRevealed) {
+        isCancelled = true;
+        endFlight();
+      }
+    });
 
     // Show the window invisibly as soon as it can paint. It gets keyboard focus
     // and starts drawing the game under its cover before it's revealed.
@@ -228,6 +237,9 @@ export class GameWindowManager extends EventEmitter {
         }
       },
       startBoot: () => {
+        if (isCancelled) {
+          return;
+        }
         reveal();
         gameWindow.webContents.send("game:ready-for-boot");
       },
