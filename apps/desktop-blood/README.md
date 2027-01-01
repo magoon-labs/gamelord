@@ -17,7 +17,7 @@ export BLOOD_CHECKOUT=~/code/blood
 pnpm --filter @gamelord/desktop-blood player:build
 ```
 
-`player:build` also runs Blood's check and lint and the player's tests. CI doesn't have Blood, so nothing there covers the app itself. The `player:` prefix keeps `turbo` from running these scripts in CI. `test` covers only the comparison below.
+`player:build` also runs Blood's check and lint and the player's tests, which load `test_core.c` as a real core. CI doesn't have Blood, so nothing there covers the app itself. The `player:` prefix keeps `turbo` from running these scripts in CI. `test` covers only the comparison below.
 
 ## Run
 

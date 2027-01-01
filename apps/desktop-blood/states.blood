@@ -15,11 +15,8 @@ pub fn stem(path: str) -> str {
 fn file(directory: str, slot: u32) -> str { "$directory/state-$slot.sav" }
 
 /// Saves the running game to `slot`.
-pub fn save(directory: str, slot: u32) -> gamelord_player.overlay.Notice needs { std.sys.Fs, gamelord_player.Retro } {
-    let size = gamelord_player.Retro.state_size().to_u64()
-    if size == 0 { return .SaveFailed { slot } }
-    let data: Vec<u8> = Vec.filled(size, 0)
-    if gamelord_player.Retro.state_save(mut data) != 0 { return .SaveFailed { slot } }
+pub fn save(directory: str, slot: u32) -> gamelord_player.overlay.Notice needs { std.sys.Fs, gamelord_player.host.Libretro } {
+    let .Some(data) = gamelord_player.host.save_state() else { return .SaveFailed { slot } }
     try {
         std.sys.Fs.make_dir_all(directory)?
         std.sys.Fs.write(file(directory, slot), data)?
@@ -30,20 +27,20 @@ pub fn save(directory: str, slot: u32) -> gamelord_player.overlay.Notice needs {
 }
 
 /// Restores the game from `slot`.
-pub fn load(directory: str, slot: u32) -> gamelord_player.overlay.Notice needs { std.sys.Fs, gamelord_player.Retro } {
+pub fn load(directory: str, slot: u32) -> gamelord_player.overlay.Notice needs { std.sys.Fs, gamelord_player.host.Libretro } {
     let path = file(directory, slot)
     try {
         if !std.sys.Fs.exists(path)? { return .Empty { slot } }
         let data = std.sys.Fs.read(path)?
-        if gamelord_player.Retro.state_load(data.view_of()) == 0 { .Loaded { slot } } else { .LoadFailed { slot } }
+        if gamelord_player.host.load_state(data.view_of()) { .Loaded { slot } } else { .LoadFailed { slot } }
     } catch {
         std.sys.IoError { .. } => .LoadFailed { slot }
     }
 }
 
 /// Saves the picture on screen as a PNG next to the save states, as the core drew it.
-pub fn screenshot(directory: str) -> gamelord_player.overlay.Notice needs { std.sys.Fs, std.sys.Clock, gamelord_player.Retro } {
-    let picture = gamelord_player.frame()
+pub fn screenshot(directory: str) -> gamelord_player.overlay.Notice needs { std.sys.Fs, std.sys.Clock, gamelord_player.host.Libretro } {
+    let picture = gamelord_player.host.frame()
     if picture.pixels.is_empty() { return .ScreenshotFailed }
     try {
         let png = image.png.encode(picture)?
@@ -62,9 +59,9 @@ test "a state folder is named after the ROM" {
 }
 
 test "saving without a game running fails and an unused slot is reported as empty" {
-    provide { std.sys.Host, gamelord_player.Retro } {
+    provide { std.sys.Host, std.Unsafe } { provide { gamelord_player.host.Libretro } {
         assert save("/nonexistent", 3) == .SaveFailed { slot: 3 }
         assert load("/nonexistent", 3) == .Empty { slot: 3 }
         assert screenshot("/nonexistent") == .ScreenshotFailed
-    }
+    } }
 }

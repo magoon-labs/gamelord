@@ -3,11 +3,11 @@
 Package {
     name: "gamelord_player"
     version: "0.1.0"
-    entry: "gamelord_player.main"
+    entry: "gamelord_player.play.main"
     deps: [Dep { name: "image" }, Dep { name: "ui", allow_ffi: true }, Dep { name: "ui.app", allow_ffi: true }]
     ffi: Ffi {
-        symbols: ["gl_*"]
-        common: Link { c_sources: ["retro_host.c"] }
+        symbols: ["gl_*", "dlopen", "dlsym", "dlclose", "dlerror", "@indirect"]
+        common: Link { c_sources: ["core_log.c"] }
         linux: Link { c_sources: ["audio_out.c", "gamepad.c", "gamepad_virtual.c"], libs: ["dl", "asound", "SDL3"] }
     }
 }

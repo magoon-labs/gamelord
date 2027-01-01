@@ -1,0 +1,422 @@
+/// The libretro host: loads a core and a ROM, runs them, and answers the core's requests.
+///
+/// libretro hands a core plain C functions to call, with no context. They're the `@c_fn`s below, and
+/// they find the running `Host` through the handle that `core_log.c` keeps. Only one core can be open.
+namespace gamelord_player.host
+
+/// A core or ROM could not be loaded; `message` says why.
+pub struct CoreError { message: str }
+
+/// What to run: a libretro core, a ROM, and the directories the core reads BIOS files from and
+/// writes saves to.
+pub struct Launch { core_path: str, rom_path: str, system_dir: str = ".", save_dir: str = "." }
+
+const PORTS: u64 = 4
+/// The last joypad id, which asks for every button at once.
+const JOYPAD_MASK: u32 = 256
+const JOYPAD: u32 = 1
+/// About a second of 48 kHz stereo. The oldest samples go first when nobody takes them.
+const AUDIO_CAPACITY: u64 = 96000
+const RTLD_NOW: i32 = 2
+
+// libretro's structs, as `libretro.h` lays them out on a 64-bit system.
+
+@repr(C) @derive(Copy)
+struct GameInfo { path: u64, data: u64, size: u64, meta: u64 }
+
+@repr(C) @derive(Copy)
+struct SystemInfo { name: u64, version: u64, extensions: u64, need_fullpath: bool, block_extract: bool }
+
+@repr(C) @derive(Copy)
+struct Geometry { base_width: u32, base_height: u32, max_width: u32, max_height: u32, aspect_ratio: f32 }
+
+@repr(C) @derive(Copy)
+struct Timing { fps: f64, sample_rate: f64 }
+
+@repr(C) @derive(Copy)
+struct AvInfo { geometry: Geometry, timing: Timing }
+
+@derive(Copy, Eq)
+enum PixelFormat { Rgb1555, Xrgb8888, Rgb565 }
+
+/// The addresses of an open core's functions.
+struct Core {
+    library: u64
+    deinit: u64
+    system_av_info: u64
+    load_game: u64
+    unload_game: u64
+    run: u64
+    reset: u64
+    serialize_size: u64
+    serialize: u64
+    unserialize: u64
+}
+
+/// Everything the callbacks read or write. The core keeps pointers into `system_dir`, `save_dir`,
+/// `rom_path` and `rom`, so they're `Vec`s, whose bytes don't move, and never change once given out.
+struct Host {
+    core: Core
+    name: str
+    need_fullpath: bool
+    system_dir: Vec<u8>
+    save_dir: Vec<u8>
+    rom_path: Vec<u8> = Vec.new()
+    rom: Vec<u8> = Vec.new()
+    game_loaded: bool = false
+    format: PixelFormat = .Rgb1555
+    av: AvInfo
+    /// The latest frame as RGBA8888, tightly packed.
+    frame: Vec<u8> = Vec.new()
+    width: u32 = 0
+    height: u32 = 0
+    /// A ring of samples: `audio_len` of them, from `audio_read` on.
+    audio: Vec<i16>
+    audio_read: u64 = 0
+    audio_len: u64 = 0
+    pads: [u32; 4] = [0; 4]
+}
+
+
+/// The dynamic loader, the core's own functions, and `core_log.c`.
+pub extern service Libretro {
+    priv fn dlopen(path: std.ffi.CStr, flags: i32) -> u64 = "dlopen"
+    priv fn dlsym(library: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    priv fn dlclose(library: u64) -> i32 = "dlclose"
+    priv fn dlerror() -> Option<std.ffi.CStr> = "dlerror"
+
+    priv fn host() -> u64 = "gl_host"
+    priv fn set_host(handle: u64) = "gl_set_host"
+    priv fn address(@ptr bytes: [u8]) -> u64 = "gl_address"
+    @c_symbol("gl_core_log") priv fn log_symbol() -> std.ffi.CFn<fn(u32) -> ()>
+
+    @c_symbol("gl_on_environment") priv fn on_environment_symbol() -> std.ffi.CFn<fn(u32, Option<std.ffi.MutPtr<u8>>) -> bool>
+    @c_symbol("gl_on_video") priv fn on_video_symbol() -> std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>, u32, u32, u64) -> ()>
+    @c_symbol("gl_on_sample") priv fn on_sample_symbol() -> std.ffi.CFn<fn(i16, i16) -> ()>
+    @c_symbol("gl_on_samples") priv fn on_samples_symbol() -> std.ffi.CFn<fn(Option<std.ffi.Ptr<i16>>, u64) -> u64>
+    @c_symbol("gl_on_poll") priv fn on_poll_symbol() -> std.ffi.CFn<fn() -> ()>
+    @c_symbol("gl_on_input") priv fn on_input_symbol() -> std.ffi.CFn<fn(u32, u32, u32, u32) -> i16>
+
+    @indirect priv fn call(function: u64)
+    @indirect priv fn call_set(function: u64, callback: u64)
+    @indirect priv fn call_system_info(function: u64, mut info: SystemInfo)
+    @indirect priv fn call_av_info(function: u64, mut info: AvInfo)
+    @indirect priv fn call_load(function: u64, game: GameInfo) -> bool
+    @indirect priv fn call_size(function: u64) -> u64
+    @indirect priv fn call_save(function: u64, mut out: [u8]) -> bool
+    @indirect priv fn call_restore(function: u64, data: [u8]) -> bool
+}
+
+/// Runs `f` on the open host; `.None` without one. Never call the core from `f`: its callbacks need
+/// the host too.
+fn with_host<R>(f: |mut Host| -> R) -> Option<R> needs { Libretro } { std.hot.try_with_box_mut<Host, R>(Libretro.host(), f) }
+
+/// The open core, with its game running.
+fn playing() -> Option<Core> needs { Libretro } {
+    (with_host { mut h => if h.game_loaded { Option<Core>.Some(h.core.clone()) } else { Option<Core>.None } }) ?? Option<Core>.None
+}
+
+fn terminated(text: str) -> Vec<u8> {
+    let bytes: Vec<u8> = std.bytes.of_str(text).clone()
+    bytes.push(0)
+    bytes
+}
+
+fn text_at(address: u64) -> str needs { std.Unsafe } {
+    let bytes: Vec<u8> = Vec.new()
+    if address == 0 { return "" }
+    let from = std.ffi.Ptr.from_raw<u8>(address)
+    loop {
+        let byte = from.read_at(bytes.len())
+        if byte == 0 { break }
+        bytes.push(byte)
+    }
+    std.text.from_utf8_slice(bytes.view_of()) ?? ""
+}
+
+fn loader_error(fallback: str) -> CoreError needs { Libretro } {
+    if Libretro.dlerror() is .Some(text) { return CoreError { message: text.to_str() ?? fallback.clone() } }
+    CoreError { message: fallback.clone() }
+}
+
+fn symbol(library: u64, name: str) -> u64 needs { Libretro, std.mem.Arena } fails { CoreError } {
+    let full = "retro_$name"
+    let address = Libretro.dlsym(library, std.ffi.CStr.from_str(full) catch { std.Malformed { .. } => fail CoreError { message: "bad name $full" } })
+    if address == 0 { fail CoreError { message: "this isn't a libretro core: it has no $full" } }
+    address
+}
+
+/// Opens the core and loads the ROM into it.
+pub fn start(launch: Launch) needs { Libretro, std.Unsafe, std.sys.Fs } fails { CoreError } {
+    if Libretro.host() != 0 { fail CoreError { message: "a core is already open" } }
+    open(launch)?
+    errdefer close()
+    load(launch.rom_path)?
+}
+
+fn open(launch: Launch) needs { Libretro, std.Unsafe } fails { CoreError } {
+    provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(launch.core_path) catch { std.Malformed { .. } => fail CoreError { message: "the core's path has a NUL in it" } }
+        let library = Libretro.dlopen(path, RTLD_NOW)
+        if library == 0 { fail loader_error("can't open ${launch.core_path}") }
+        errdefer { let _ = Libretro.dlclose(library) }
+        let core = Core {
+            library,
+            deinit: symbol(library, "deinit")?,
+            system_av_info: symbol(library, "get_system_av_info")?,
+            load_game: symbol(library, "load_game")?,
+            unload_game: symbol(library, "unload_game")?,
+            run: symbol(library, "run")?,
+            reset: symbol(library, "reset")?,
+            serialize_size: symbol(library, "serialize_size")?,
+            serialize: symbol(library, "serialize")?,
+            unserialize: symbol(library, "unserialize")?,
+        }
+        let set_environment = symbol(library, "set_environment")?
+        let init = symbol(library, "init")?
+        let system_info = symbol(library, "get_system_info")?
+        let callbacks: Vec<(u64, u64)> = [
+            (symbol(library, "set_video_refresh")?, Libretro.on_video_symbol().raw()),
+            (symbol(library, "set_audio_sample")?, Libretro.on_sample_symbol().raw()),
+            (symbol(library, "set_audio_sample_batch")?, Libretro.on_samples_symbol().raw()),
+            (symbol(library, "set_input_poll")?, Libretro.on_poll_symbol().raw()),
+            (symbol(library, "set_input_state")?, Libretro.on_input_symbol().raw()),
+        ]
+        let info = SystemInfo { name: 0, version: 0, extensions: 0, need_fullpath: false, block_extract: false }
+        Libretro.call_system_info(system_info, mut info)
+        let geometry = Geometry { base_width: 0, base_height: 0, max_width: 0, max_height: 0, aspect_ratio: 0.0 }
+        Libretro.set_host(std.hot.box_new_shared(Host {
+            core,
+            name: text_at(info.name),
+            need_fullpath: info.need_fullpath,
+            system_dir: terminated(launch.system_dir),
+            save_dir: terminated(launch.save_dir),
+            av: AvInfo { geometry, timing: Timing { fps: 0.0, sample_rate: 0.0 } },
+            audio: Vec.filled(AUDIO_CAPACITY, 0),
+        }))
+        Libretro.call_set(set_environment, Libretro.on_environment_symbol().raw())
+        Libretro.call(init)
+        for (setter, callback) in callbacks { Libretro.call_set(setter, callback) }
+    }
+}
+
+fn load(rom_path: str) needs { Libretro, std.Unsafe, std.sys.Fs } fails { CoreError } {
+    let need_fullpath = (with_host { mut h => h.need_fullpath }) ?? false
+    let rom: Vec<u8> = if need_fullpath { Vec.new() } else {
+        std.sys.Fs.read(rom_path) catch { std.sys.IoError { .. } => fail CoreError { message: "can't read the ROM $rom_path" } }
+    }
+    if !need_fullpath && rom.is_empty() { fail CoreError { message: "the ROM $rom_path is empty" } }
+    let size = rom.len()
+    let host = std.hot.box_take<Host>(Libretro.host())
+    host.rom_path = terminated(rom_path)
+    host.rom = move rom
+    let core = host.core.clone()
+    let data = if size == 0 { 0 } else { Libretro.address(host.rom.view_of()) }
+    let game = GameInfo { path: Libretro.address(host.rom_path.view_of()), data, size, meta: 0 }
+    std.hot.box_put<Host>(Libretro.host(), move host)
+    if !Libretro.call_load(core.load_game, game) { fail CoreError { message: "the core rejected the ROM $rom_path" } }
+    let geometry = Geometry { base_width: 0, base_height: 0, max_width: 0, max_height: 0, aspect_ratio: 0.0 }
+    let av = AvInfo { geometry, timing: Timing { fps: 0.0, sample_rate: 0.0 } }
+    Libretro.call_av_info(core.system_av_info, mut av)
+    let _ = with_host { mut h =>
+        h.av = av
+        h.game_loaded = true
+    }
+}
+
+/// Stops the game and unloads the core, if there is one.
+pub fn close() needs { Libretro } {
+    let handle = Libretro.host()
+    let open = with_host { mut h => (h.core.clone(), h.game_loaded) }
+    let .Some((core, loaded)) = open else { return }
+    if loaded { Libretro.call(core.unload_game) }
+    Libretro.call(core.deinit)
+    let _ = Libretro.dlclose(core.library)
+    Libretro.set_host(0)
+    let _ = std.hot.try_box_drop<Host>(handle)
+}
+
+/// Emulates one frame.
+pub fn run() needs { Libretro } { if playing() is .Some(core) { Libretro.call(core.run) } }
+
+pub fn reset() needs { Libretro } { if playing() is .Some(core) { Libretro.call(core.reset) } }
+
+/// The game's state, or `.None` if the core can't save one right now.
+pub fn save_state() -> Option<Vec<u8>> needs { Libretro } {
+    let .Some(core) = playing() else { return .None }
+    let size = Libretro.call_size(core.serialize_size)
+    if size == 0 { return .None }
+    let state: Vec<u8> = Vec.filled(size, 0)
+    if Libretro.call_save(core.serialize, mut state) { .Some(state) } else { .None }
+}
+
+/// Restores a state from `save_state`. Says whether the core took it.
+pub fn load_state(state: [u8]) -> bool needs { Libretro } {
+    let .Some(core) = playing() else { return false }
+    Libretro.call_restore(core.unserialize, state)
+}
+
+pub fn name() -> str needs { Libretro } { (with_host { mut h => h.name.clone() }) ?? "" }
+pub fn fps() -> f64 needs { Libretro } { (with_host { mut h => h.av.timing.fps }) ?? 0.0 }
+pub fn sample_rate() -> f64 needs { Libretro } { (with_host { mut h => h.av.timing.sample_rate }) ?? 0.0 }
+
+/// The width-to-height ratio the picture should be shown at, allowing for non-square pixels.
+pub fn aspect() -> f64 needs { Libretro } {
+    let .Some(geometry) = (with_host { mut h => h.av.geometry }) else { return 4.0 / 3.0 }
+    if geometry.aspect_ratio > 0.0 { return geometry.aspect_ratio.to_f64() }
+    if geometry.base_height == 0 { return 4.0 / 3.0 }
+    geometry.base_width.to_f64() / geometry.base_height.to_f64()
+}
+
+/// The latest frame as tightly packed RGBA8888.
+pub fn frame() -> image.Image needs { Libretro } {
+    (with_host { mut h => image.Image { w: h.width, h: h.height, pixels: h.frame.clone() } })
+        ?? image.Image { w: 0, h: 0, pixels: Vec.new() }
+}
+
+/// Sets the buttons held on a port: bit N is libretro's joypad id N.
+pub fn set_pad(port: u32, buttons: u32) needs { Libretro } {
+    let _ = with_host { mut h => if port.to_u64() < PORTS { h.pads[port.to_u64()] = buttons } }
+}
+
+/// Moves the oldest interleaved stereo samples into `out`. Returns how many there were.
+pub fn take_audio(mut out: Vec<i16>) -> u64 needs { Libretro } {
+    (with_host { mut h =>
+        let count = std.num.min(h.audio_len, out.len())
+        for i in 0..count { out[i] = h.audio[(h.audio_read + i) % AUDIO_CAPACITY] }
+        h.audio_read = (h.audio_read + count) % AUDIO_CAPACITY
+        h.audio_len -= count
+        count
+    }) ?? 0
+}
+
+// What the core calls.
+
+@c_fn("gl_on_environment")
+pub fn on_environment(command: u32, data: Option<std.ffi.MutPtr<u8>>) -> bool {
+    let .Some(argument) = data else { return false }
+    provide { std.Unsafe } { provide { Libretro } { (with_host { mut h => answer(mut h, command, argument.raw()) }) ?? false } }
+}
+
+fn put<T: std.Copy>(at: u64, move value: T) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<T>(at).write(move value) }
+
+/// Answers one of libretro's `RETRO_ENVIRONMENT_*` requests, whose argument or reply is at `data`.
+/// False means the host doesn't support it.
+fn answer(mut h: Host, command: u32, data: u64) -> bool needs { std.Unsafe, Libretro } {
+    match command {
+        // GET_CAN_DUPE: whether a repeated frame may be sent as NULL.
+        3 => put<bool>(data, true)
+        // GET_SYSTEM_DIRECTORY
+        9 => put<u64>(data, Libretro.address(h.system_dir.view_of()))
+        // SET_PIXEL_FORMAT
+        10 => {
+            h.format = match std.ffi.Ptr.from_raw<u32>(data).read() {
+                0 => .Rgb1555
+                1 => .Xrgb8888
+                2 => .Rgb565
+                _ => return false
+            }
+        }
+        // GET_VARIABLE: no core options yet, and NULL means the default.
+        15 => {
+            put<u64>(data + 8, 0)
+            return false
+        }
+        // GET_VARIABLE_UPDATE
+        17 => put<bool>(data, false)
+        // GET_LOG_INTERFACE
+        27 => put<u64>(data, Libretro.log_symbol().raw())
+        // GET_SAVE_DIRECTORY
+        31 => put<u64>(data, Libretro.address(h.save_dir.view_of()))
+        // SET_SYSTEM_AV_INFO
+        32 => { h.av = std.ffi.Ptr.from_raw<AvInfo>(data).read() }
+        // SET_GEOMETRY
+        37 => { h.av.geometry = std.ffi.Ptr.from_raw<Geometry>(data).read() }
+        _ => return false
+    }
+    true
+}
+
+@c_fn("gl_on_video")
+pub fn on_video(data: Option<std.ffi.Ptr<u8>>, width: u32, height: u32, pitch: u64) {
+    // No data means the frame is the same as the one before.
+    let .Some(pixels) = data else { return }
+    provide { std.Unsafe } { provide { Libretro } { let _ = with_host { mut h => keep_frame(mut h, pixels, width.to_u64(), height.to_u64(), pitch) } } }
+}
+
+fn keep_frame(mut h: Host, data: std.ffi.Ptr<u8>, width: u64, height: u64, pitch: u64) needs { std.Unsafe } {
+    let size = width * height * 4
+    if h.frame.len() != size { h.frame = Vec.filled(size, 255) }
+    h.width = width.to_u32()
+    h.height = height.to_u32()
+    let at: u64 = 0
+    for y in 0..height {
+        let row = data.byte_add(y * pitch).raw()
+        for x in 0..width {
+            let (red, green, blue) = match h.format {
+                .Xrgb8888 => {
+                    let pixel = std.ffi.Ptr.from_raw<u32>(row).read_at(x)
+                    (pixel >> 16 & 255, pixel >> 8 & 255, pixel & 255)
+                }
+                .Rgb565 => {
+                    let pixel = std.ffi.Ptr.from_raw<u16>(row).read_at(x).to_u32()
+                    (widen5(pixel >> 11 & 31), widen6(pixel >> 5 & 63), widen5(pixel & 31))
+                }
+                .Rgb1555 => {
+                    let pixel = std.ffi.Ptr.from_raw<u16>(row).read_at(x).to_u32()
+                    (widen5(pixel >> 10 & 31), widen5(pixel >> 5 & 31), widen5(pixel & 31))
+                }
+            }
+            h.frame[at] = red.to_u8()
+            h.frame[at + 1] = green.to_u8()
+            h.frame[at + 2] = blue.to_u8()
+            at += 4
+        }
+    }
+}
+
+/// Spreads a 5-bit or 6-bit channel over 0 to 255.
+fn widen5(channel: u32) -> u32 { channel << 3 | channel >> 2 }
+fn widen6(channel: u32) -> u32 { channel << 2 | channel >> 4 }
+
+fn keep_sample(mut h: Host, sample: i16) {
+    if h.audio_len == AUDIO_CAPACITY {
+        h.audio_read = (h.audio_read + 1) % AUDIO_CAPACITY
+        h.audio_len -= 1
+    }
+    h.audio[(h.audio_read + h.audio_len) % AUDIO_CAPACITY] = sample
+    h.audio_len += 1
+}
+
+@c_fn("gl_on_sample")
+pub fn on_sample(left: i16, right: i16) {
+    provide { std.Unsafe } { provide { Libretro } {
+        let _ = with_host { mut h =>
+            keep_sample(mut h, left)
+            keep_sample(mut h, right)
+        }
+    } }
+}
+
+@c_fn("gl_on_samples")
+pub fn on_samples(data: Option<std.ffi.Ptr<i16>>, frames: u64) -> u64 {
+    let .Some(samples) = data else { return 0 }
+    provide { std.Unsafe } { provide { Libretro } {
+        let _ = with_host { mut h => for i in 0..frames * 2 { keep_sample(mut h, samples.read_at(i)) } }
+    } }
+    frames
+}
+
+/// Buttons are set between frames, so there's nothing to poll.
+@c_fn("gl_on_poll")
+pub fn on_poll() {}
+
+@c_fn("gl_on_input")
+pub fn on_input(port: u32, device: u32, _index: u32, id: u32) -> i16 {
+    if port.to_u64() >= PORTS || device != JOYPAD { return 0 }
+    provide { std.Unsafe } { provide { Libretro } {
+        let held = (with_host { mut h => h.pads[port.to_u64()] }) ?? 0
+        if id == JOYPAD_MASK { return held.to_i16() }
+        if id < 32 { (held >> id & 1).to_i16() } else { 0 }
+    } }
+}

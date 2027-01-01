@@ -11,6 +11,11 @@ rm -rf "$member"
 mkdir -p "$member"
 trap 'rm -rf "$member"' EXIT
 cp "$player"/*.blood "$player"/*.c "$player"/*.h "$member"/
+# The host's tests load this like any other core.
+tests=$(mktemp -d)
+trap 'rm -rf "$member" "$tests"' EXIT
+cc -Wall -Wextra -Werror -O2 -shared -fPIC -fvisibility=hidden -o "$tests/core.so" "$player/test_core.c"
+export GAMELORD_TEST_CORE="$tests/core.so" GAMELORD_TEST_ROMS="$tests"
 cd "$checkout"
 blood check gamelord_player
 blood lint gamelord_player

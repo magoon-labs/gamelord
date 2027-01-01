@@ -165,7 +165,7 @@ fn option(args: Vec<str>, name: str) -> Option<str> {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, gamelord_player.Retro, AudioOut, ui.ImageEffectHost, ui.HdrHost, gamelord_player.gamepad.Gamepads } {
+    provide { std.Unsafe } { provide { std.sys.Host, ui.WindowHost, gamelord_player.host.Libretro, AudioOut, ui.ImageEffectHost, ui.HdrHost, gamelord_player.gamepad.Gamepads } {
         let args = std.os.args()
         if args.is_empty() { return gamelord_player.library.run() }
         if args.len() < 2 {
@@ -182,31 +182,28 @@ pub fn main() -> u8 {
             return 2
         }
         try {
-            gamelord_player.start(gamelord_player.Launch { core_path: args[0].clone(), rom_path: args[1].clone() })?
+            gamelord_player.host.start(gamelord_player.host.Launch { core_path: args[0].clone(), rom_path: args[1].clone() })?
         } catch {
-            gamelord_player.CoreError { message } => {
+            gamelord_player.host.CoreError { message } => {
                 std.sys.Stdio.eprintln("error: $message")
                 return 1
             }
         }
-        defer gamelord_player.Retro.close()
+        defer gamelord_player.host.close()
         let title = gamelord_player.states.stem(args[1])
-        let name: Vec<u8> = Vec.filled(128, 0)
-        let name_length = gamelord_player.Retro.name(mut name).to_u64()
-        let core = std.text.from_utf8_slice(name.view_of()[0..name_length]) ?? ""
+        let core = gamelord_player.host.name()
         let states = option(args, "--states") ?? "${std.sys.Env.var("HOME") ?? "."}/.local/state/gamelord-blood/$title"
 
-        let frame_ns = (1000000000.0 / gamelord_player.Retro.fps()).to_u64()
-        let pixels: Vec<u8> = Vec.filled(1024 * 1024 * 4, 0)
+        let frame_ns = (1000000000.0 / gamelord_player.host.fps()).to_u64()
         let samples: Vec<i16> = Vec.filled(4096, 0)
 
-        for _ in 0..skip { gamelord_player.Retro.run() }
-        while gamelord_player.Retro.audio_drain(mut samples).to_u64() > 0 {}
+        for _ in 0..skip { gamelord_player.host.run() }
+        while gamelord_player.host.take_audio(mut samples) > 0 {}
 
-        let sample_rate = gamelord_player.Retro.sample_rate()
+        let sample_rate = gamelord_player.host.sample_rate()
         let mixer = gamelord_player.sfx.Mixer { rate: sample_rate.to_f32() }
         // Silence to play for one emulated frame, whose length isn't a whole number of samples.
-        let quiet_per_frame = sample_rate / gamelord_player.Retro.fps()
+        let quiet_per_frame = sample_rate / gamelord_player.host.fps()
         let quiet_due: f64 = 0.0
         let audio_error = AudioOut.open(sample_rate.to_u32(), AUDIO_LATENCY_US)
         if audio_error != 0 { std.sys.Stdio.eprintln("warning: no sound, ALSA error $audio_error") }
@@ -240,7 +237,7 @@ pub fn main() -> u8 {
             }
         }
         if power_phase == .Starting { controls.sound = .Some(.PowerOn) }
-        let state = State { aspect: gamelord_player.Retro.aspect().to_f32(), controls, power }
+        let state = State { aspect: gamelord_player.host.aspect().to_f32(), controls, power }
         // The shader the picture is drawn with, and the HDR peak it was made for.
         let applied: Option<(gamelord_player.shaders.Preset, f32)> = .None
         let hdr_peak: f32 = 1.0
@@ -289,7 +286,7 @@ pub fn main() -> u8 {
             gamelord_player.gamepad.Gamepads.poll()
             for port in 0..gamelord_player.gamepad.PORTS {
                 let pad = if focused { gamelord_player.gamepad.Gamepads.state(port) } else { 0 }
-                gamelord_player.Retro.input_set(port, if port == 0 { pad | state.pad } else { pad })
+                gamelord_player.host.set_pad(port, if port == 0 { pad | state.pad } else { pad })
             }
             // Sampled here because a message for every pointer move would draw, and wait for the
             // display, between emulated frames.
@@ -301,7 +298,7 @@ pub fn main() -> u8 {
             let slot = state.controls.slot
             match state.controls.request {
                 .None => {}
-                .Reset => gamelord_player.Retro.reset()
+                .Reset => gamelord_player.host.reset()
                 .Save => state.controls.notify(gamelord_player.states.save(states, slot), now)
                 .Load => state.controls.notify(gamelord_player.states.load(states, slot), now)
                 .Screenshot => state.controls.notify(gamelord_player.states.screenshot(states), now)
@@ -343,9 +340,9 @@ pub fn main() -> u8 {
             }
             runner.invalidate(ui.app.MAIN)
             let speed = if state.controls.paused || closing { 0 } else { state.controls.speed }
-            for _ in 0..speed { gamelord_player.Retro.run() }
+            for _ in 0..speed { gamelord_player.host.run() }
             loop {
-                let drained = gamelord_player.Retro.audio_drain(mut samples).to_u64()
+                let drained = gamelord_player.host.take_audio(mut samples)
                 // The game's sound only makes sense at normal speed, as in the Electron app.
                 if speed == 1 {
                     scale(mut samples, drained, state.controls.gain())
@@ -368,13 +365,12 @@ pub fn main() -> u8 {
             if delay > max_delay { max_delay = delay }
             if speed == 0 { continue }
 
-            let width = gamelord_player.Retro.frame_width().to_u64()
-            let height = gamelord_player.Retro.frame_height().to_u64()
-            if gamelord_player.Retro.frame_copy(mut pixels).to_u64() > 0 {
+            let picture = gamelord_player.host.frame()
+            if !picture.pixels.is_empty() {
                 // `upload_external` is a stub on Linux in Blood 0.0.26, so replace a regular image.
                 let upload_started = std.perf.now_ns()
                 let _ = runner.with_window(ui.app.MAIN) { mut window =>
-                    state.screen = window.replace_image(state.screen, pixels.view_of()[0..width * height * 4], width, height)
+                    state.screen = window.replace_image(state.screen, picture.pixels.view_of(), picture.w.to_u64(), picture.h.to_u64())
                 }
                 let wanted = (state.controls.shader, if state.controls.hdr_active { hdr_peak } else { 1.0 })
                 if !state.screen.is_none() && applied != .Some(wanted) {
@@ -400,7 +396,7 @@ pub fn main() -> u8 {
         std.sys.Stdio.eprintln("audio: ${AudioOut.underruns()} underruns, ${AudioOut.dropped()} frames dropped, queue $min_delay to $max_delay frames")
         std.sys.Stdio.eprintln("$frames frames ($uploads uploaded) in $elapsed_ms ms; $late late by >25% of a frame; worst ${worst_late_ns / 1000} us")
         0
-    }
+    } }
 }
 
 test "Z is A and X is B, as in the Electron app" {
