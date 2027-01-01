@@ -189,17 +189,11 @@ export const GameWindow: React.FC = () => {
     }
     const romFilename = game.romPath.split("/").pop() || game.romPath;
     const [cheatsResult, stateResult] = await Promise.all([
-      api.cheats.listForGame(game.systemId, romFilename),
+      api.cheats.listForGame(game.id, game.systemId, romFilename),
       api.cheats.getGameState(game.id),
     ]);
 
-    const enabledIndices = new Set(stateResult.state?.enabledIndices ?? []);
-    setCheatItems(
-      (cheatsResult.cheats ?? []).map((c) => ({
-        ...c,
-        enabled: enabledIndices.has(c.index),
-      })),
-    );
+    setCheatItems(cheatsResult.cheats ?? []);
     setCustomCheatItems(stateResult.state?.customCheats ?? []);
   }, [api, game]);
 

@@ -471,7 +471,7 @@ export class IPCHandlers {
     // Cheats
     ipcMain.handle(
       "cheats:listForGame",
-      async (event: IpcMainInvokeEvent, systemId: string, romFilename: string) => {
+      async (event: IpcMainInvokeEvent, gameId: string, systemId: string, romFilename: string) => {
         try {
           // Pass the CD-ROM serial and core ID for chtdb serial-based lookup.
           // Chtdb cheats are only included when the active core is SwanStation,
@@ -482,19 +482,11 @@ export class IPCHandlers {
 
           // Fall back to the serial stored in the game's metadata (from ScreenScraper)
           // when the core doesn't expose it at runtime (e.g. SwanStation).
-          let serial = runtimeSerial;
-          if (!serial) {
-            const game = this.libraryService
-              .getGames(systemId)
-              .find((g) => g.romPath.endsWith(romFilename));
-            serial = game?.serial;
-          }
+          const serial = runtimeSerial ?? this.libraryService.getGame(gameId)?.serial;
 
-          const cheats = this.cheatDatabaseService.getCheatsForGame(
-            systemId,
-            romFilename,
-            serial,
-            coreId,
+          const cheats = this.cheatPersistenceService.getDatabaseCheats(
+            gameId,
+            this.cheatDatabaseService.getCheatsForGame(systemId, romFilename, serial, coreId),
           );
           return { success: true, cheats };
         } catch (error) {
@@ -864,6 +856,10 @@ export class IPCHandlers {
     this.artworkService.on("progress", (data) => forwardToLibraryWindows("artwork:progress", data));
     this.artworkService.on("syncComplete", (data) =>
       forwardToLibraryWindows("artwork:syncComplete", data),
+    );
+    // Metadata filled in by the background backfill
+    this.artworkService.on("gameUpdated", (data) =>
+      forwardToLibraryWindows("library:gameUpdated", data),
     );
 
     ipcMain.handle("artwork:syncGame", async (_event, gameId: string) => {

@@ -32,6 +32,7 @@ let isRunning = false;
 let isPaused = false;
 let serialDetected = false;
 let loopTimer: ReturnType<typeof setTimeout> | null = null;
+let loopImmediate: ReturnType<typeof setImmediate> | null = null;
 
 // Last frame handed to the renderer, kept for screenshots and save
 // state thumbnails.
@@ -399,23 +400,24 @@ function startEmulationLoop(): void {
     }
 
     // Normal (1x) mode: precise hybrid sleep+spin timing
-    const now = performance.now();
-    const remaining = nextFrameTime - now;
-
-    if (remaining <= 0) {
-      // We're already past the deadline — run immediately
-      singleTick();
-    } else if (remaining <= SPIN_THRESHOLD_MS) {
-      // Close enough to deadline — spin-wait for precision
+    const tick = () => {
       spinUntil(nextFrameTime);
       singleTick();
-    } else {
+    };
+    const sleepMs = nextFrameTime - performance.now() - SPIN_THRESHOLD_MS;
+    if (sleepMs > 0) {
       // Sleep for most of the remaining time, then spin the rest
-      const sleepMs = Math.max(0, remaining - SPIN_THRESHOLD_MS);
-      loopTimer = setTimeout(() => {
-        spinUntil(nextFrameTime);
-        singleTick();
-      }, sleepMs);
+      loopTimer = setTimeout(tick, sleepMs);
+    } else {
+      // Too close to the deadline to sleep, or past it. Still return to the
+      // event loop first: calling tick() here would recurse for as long as the
+      // core stays this slow, overflowing the stack and holding up commands,
+      // input and refresh timestamps. A timer would add at least 1 ms. Go
+      // around twice, because a message that arrived during the last frame can
+      // take two passes to be handled, and would otherwise wait another frame.
+      loopImmediate = setImmediate(() => {
+        loopImmediate = setImmediate(tick);
+      });
     }
   };
 
@@ -553,7 +555,8 @@ function startEmulationLoop(): void {
 
     // Run the next frame just before a display refresh when the lock applies.
     const epoch = epochNow();
-    const next = speedMultiplier === 1 ? displayLock.nextRun(epoch) : null;
+    const next =
+      speedMultiplier === 1 ? displayLock.nextRun(performance.timeOrigin + now, epoch) : null;
     scheduledRefresh = next?.refreshAt;
     if (next) {
       nextFrameTime = next.runAt - performance.timeOrigin;
@@ -578,9 +581,17 @@ function spinUntil(targetTime: number): void {
 
 function stopEmulationLoop(): void {
   isRunning = false;
+  cancelNextTick();
+}
+
+function cancelNextTick(): void {
   if (loopTimer !== null) {
     clearTimeout(loopTimer);
     loopTimer = null;
+  }
+  if (loopImmediate !== null) {
+    clearImmediate(loopImmediate);
+    loopImmediate = null;
   }
 }
 
@@ -621,10 +632,7 @@ function handleMessage(command: WorkerCommand): void {
       // new speed mode (batch for fast-forward, precise for 1x).
       // stopEmulationLoop sets isRunning=false, so restore it after.
       if (wasRunning) {
-        if (loopTimer !== null) {
-          clearTimeout(loopTimer);
-          loopTimer = null;
-        }
+        cancelNextTick();
       }
       speedMultiplier = newMultiplier;
       send({ type: "speedChanged", multiplier: speedMultiplier });

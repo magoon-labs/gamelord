@@ -60,8 +60,8 @@ contextBridge.exposeInMainWorld("gamelord", {
 
   // Cheats
   cheats: {
-    listForGame: (systemId: string, romFilename: string) =>
-      ipcRenderer.invoke("cheats:listForGame", systemId, romFilename),
+    listForGame: (gameId: string, systemId: string, romFilename: string) =>
+      ipcRenderer.invoke("cheats:listForGame", gameId, systemId, romFilename),
     databaseStatus: () =>
       ipcRenderer.invoke("cheats:databaseStatus") as Promise<{
         present: boolean;

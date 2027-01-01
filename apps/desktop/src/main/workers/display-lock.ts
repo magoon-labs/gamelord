@@ -35,10 +35,14 @@ const MIN_BASE_MARGIN_MS = 1.5;
 const MAX_BASE_MARGIN_MS = 8;
 const LATE_STEP_MS = 0.5;
 const RELAX_STEP_MS = 0.25;
-/** Refreshes with no late frame before the margin shrinks again (~20 s at 60 Hz). */
+/** Locked refreshes with no late frame before the margin shrinks again (~20 s at 60 Hz). */
 const CLEAN_TICKS_TO_RELAX = 1200;
-/** Unlock if a core frame takes more than this share of its slot. */
-const MAX_COST_SHARE = 0.75;
+/** Lock only if the margin takes at most this share of the core's frame period. */
+const MAX_SHARE_TO_LOCK = 0.75;
+/** Once locked, unlock above this share. The gap keeps cost noise from toggling the lock. */
+const MAX_SHARE_TO_STAY_LOCKED = 0.85;
+/** After unlocking a core for its cost, frames in a row that must fit before it locks again (~10 s). */
+const FITTING_FRAMES_TO_RELOCK = 600;
 
 export interface DisplayLockState {
   locked: boolean;
@@ -57,6 +61,9 @@ export class DisplayLock {
   private baseMargin = INITIAL_BASE_MARGIN_MS;
   private cleanTicks = 0;
   private runCost = 0;
+  private maxShare = MAX_SHARE_TO_LOCK;
+  // Above 0 while a core that proved too slow for the lock has to stay unlocked.
+  private framesUntilRelock = 0;
 
   constructor(private readonly coreFps: number) {}
 
@@ -65,7 +72,7 @@ export class DisplayLock {
    * refresh arrived after it, so the margin needs to grow.
    */
   onVsync(time: number, late: boolean): void {
-    this.adjustMargin(late);
+    this.adjustMargin(time, late);
     if (this.lastVsync === 0) {
       this.lastVsync = time;
       return;
@@ -105,25 +112,42 @@ export class DisplayLock {
 
   /** Records how long the last core frame took to run and send. */
   recordRunCost(ms: number): void {
-    this.runCost = this.runCost === 0 ? ms : this.runCost + (ms - this.runCost) * COST_SMOOTHING;
+    // One long stall says little about the frames after it, so cap its weight.
+    const cost = Math.min(ms, 1000 / this.coreFps);
+    this.runCost =
+      this.runCost === 0 ? cost : this.runCost + (cost - this.runCost) * COST_SMOOTHING;
+
+    const wasLocked = this.maxShare === MAX_SHARE_TO_STAY_LOCKED;
+    if (wasLocked && !this.marginFits()) {
+      this.maxShare = MAX_SHARE_TO_LOCK;
+      this.framesUntilRelock = FITTING_FRAMES_TO_RELOCK;
+    } else if (this.framesUntilRelock > 0) {
+      this.framesUntilRelock = this.marginFits()
+        ? this.framesUntilRelock - 1
+        : FITTING_FRAMES_TO_RELOCK;
+    }
   }
 
   /**
    * When to start the next core frame and the refresh it's for (epoch ms), or
-   * null to keep the free-running timer. Call it right after a core frame has run.
+   * null to keep the free-running timer. Call it right after a core frame has
+   * run, with the time that frame started. `runAt` can already have passed.
    */
-  nextRun(now: number): { runAt: number; refreshAt: number } | null {
+  nextRun(startedAt: number, now = startedAt): { runAt: number; refreshAt: number } | null {
     const n = this.refreshesPerFrame(now);
     if (n === 0) {
       return null;
     }
-    const slot = n * this.period;
+    this.maxShare = MAX_SHARE_TO_STAY_LOCKED;
     const margin = this.baseMargin + this.runCost;
-    // The next refresh whose start time is at least half a slot away. That
-    // keeps one core frame per slot even when a run starts a little late.
-    const k = Math.floor((now + margin + slot / 2 - this.lastVsync) / this.period) + 1;
-    const refreshAt = this.lastVsync + k * this.period;
-    return { runAt: refreshAt - margin, refreshAt };
+    // Aim one slot after the last start. A frame that started late gets up to
+    // three quarters of a refresh less, so the core catches up instead of
+    // skipping a refresh. This counts from the start of the last frame, not its
+    // end, or a core that runs for over half its slot would skip every other one.
+    const earliest = startedAt + (n - 0.75) * this.period;
+    const runAt = this.refreshAfter(earliest + margin) - margin;
+    // After a stall that refresh may be over, so report the next one instead.
+    return { runAt, refreshAt: Math.max(runAt + margin, this.refreshAfter(now)) };
   }
 
   /** Frames per second the core runs at while locked, or null when unlocked. */
@@ -161,10 +185,17 @@ export class DisplayLock {
     if (n < 1 || Math.abs(displayHz / (n * this.coreFps) - 1) > LOCK_TOLERANCE) {
       return 0;
     }
-    if (this.baseMargin + this.runCost > MAX_COST_SHARE * n * this.period) {
-      return 0;
-    }
-    return n;
+    return this.framesUntilRelock > 0 || !this.marginFits() ? 0 : n;
+  }
+
+  private marginFits(): boolean {
+    return this.baseMargin + this.runCost <= (this.maxShare * 1000) / this.coreFps;
+  }
+
+  /** The first predicted refresh after `time`. */
+  private refreshAfter(time: number): number {
+    const k = Math.floor((time - this.lastVsync) / this.period) + 1;
+    return this.lastVsync + k * this.period;
   }
 
   private restartSpan(start: number, delta: number): void {
@@ -174,11 +205,15 @@ export class DisplayLock {
     this.stableTicks = 0;
   }
 
-  private adjustMargin(late: boolean): void {
+  private adjustMargin(time: number, late: boolean): void {
     if (late) {
       this.baseMargin = Math.min(MAX_BASE_MARGIN_MS, this.baseMargin + LATE_STEP_MS);
       this.cleanTicks = 0;
-    } else if (++this.cleanTicks >= CLEAN_TICKS_TO_RELAX) {
+    } else if (
+      // Frames can't be late while unlocked, so that says nothing about the margin.
+      this.refreshesPerFrame(time) > 0 &&
+      ++this.cleanTicks >= CLEAN_TICKS_TO_RELAX
+    ) {
       this.baseMargin = Math.max(MIN_BASE_MARGIN_MS, this.baseMargin - RELAX_STEP_MS);
       this.cleanTicks = 0;
     }
