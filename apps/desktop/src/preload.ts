@@ -218,6 +218,13 @@ contextBridge.exposeInMainWorld("gamelord", {
   // The OS reduced motion setting when this window opened, for game windows only.
   prefersReducedMotion: process.argv.includes(REDUCED_MOTION_ARG),
 
+  // gamelord:// links
+  deepLinks: {
+    getLaunchRequest: () => ipcRenderer.invoke("deep-link:get-launch-request"),
+    answerLaunchRequest: (accepted: boolean) =>
+      ipcRenderer.invoke("deep-link:answer-launch-request", accepted),
+  },
+
   // Auto-updates
   updates: {
     checkNow: () => ipcRenderer.invoke("updates:checkNow"),

@@ -8,6 +8,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
   Button,
+  LinkLaunchDialog,
   UpdateNotification,
   Game as UiGame,
   cn,
@@ -17,6 +18,7 @@ import {
   type UpdateStatus,
   type UpdateProgress,
 } from "@gamelord/ui";
+import { useLinkLaunch } from "./hooks/useLinkLaunch";
 import { useSfx } from "./hooks/useSfx";
 import { AlertTriangle, Cpu, Heart, ImageDown, Settings, SunMoon, Moon, Sun } from "lucide-react";
 import { DevAgentation } from "./components/DevAgentation";
@@ -459,6 +461,48 @@ function App() {
     }
   };
 
+  const { answer: answerLinkLaunch, request: linkLaunch } = useLinkLaunch(
+    api,
+    launchingGameId !== null,
+  );
+  const linkLaunchDialog = useMemo(
+    () =>
+      linkLaunch && {
+        gameTitle: linkLaunch.game.title,
+        runningGameTitles: linkLaunch.runningGameTitles,
+      },
+    [linkLaunch],
+  );
+
+  const isLinkLaunchOpen = linkLaunch !== null;
+  useEffect(() => {
+    if (isLinkLaunchOpen) {
+      playSfxRef.current("dialogOpen");
+    }
+  }, [isLinkLaunchOpen]);
+
+  const handleLinkLaunchConfirm = async () => {
+    if (!linkLaunch) {
+      return;
+    }
+    const { id, romPath, system, systemId, title } = linkLaunch.game;
+    // Blocks other launches while the running games close.
+    setLaunchingGameId(id);
+    try {
+      await answerLinkLaunch(true);
+    } catch (error) {
+      setLaunchError(error instanceof Error ? error.message : String(error));
+      setLaunchingGameId(null);
+      return;
+    }
+    await handlePlayGame({ id, platform: system, romPath, systemId, title });
+  };
+
+  const handleLinkLaunchCancel = () => {
+    playSfx("dialogClose");
+    void answerLinkLaunch(false);
+  };
+
   /** Returns dropdown menu items for a game card. */
   const getMenuItems = useCallback(
     (game: UiGame): Array<GameCardMenuItem> => {
@@ -572,6 +616,13 @@ function App() {
           onResume={(remember) => handleResumeDialogResponse("resume", remember)}
           onStartFresh={(remember) => handleResumeDialogResponse("start-fresh", remember)}
           onCancel={() => handleResumeDialogResponse("cancel", false)}
+        />
+
+        {/* Asks before a gamelord:// link launches a game */}
+        <LinkLaunchDialog
+          launch={linkLaunchDialog}
+          onCancel={handleLinkLaunchCancel}
+          onLaunch={() => void handleLinkLaunchConfirm()}
         />
 
         {/* Core selection dialog */}

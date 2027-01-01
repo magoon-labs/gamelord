@@ -355,6 +355,24 @@ export class GameWindowManager extends EventEmitter {
     this.gameWindows.clear();
   }
 
+  /** Games with an open window, including one that is still closing. */
+  getOpenGameIds(): Array<string> {
+    return [...this.gameWindows.keys()];
+  }
+
+  /** Close every game window, saving as usual, and wait until they're gone. */
+  async closeAndWait(): Promise<void> {
+    await Promise.all(
+      [...this.gameWindows.values()].map(
+        (window) =>
+          new Promise<void>((resolve) => {
+            window.once("closed", () => resolve());
+            window.close();
+          }),
+      ),
+    );
+  }
+
   getGameWindow(gameId: string): BrowserWindow | undefined {
     return this.gameWindows.get(gameId);
   }
