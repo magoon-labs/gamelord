@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from "react";
 import { CrtGlass } from "./CrtGlass";
 import { fitArt, type Rect } from "./fitArt";
-import { LaunchArt, whenArtPainted } from "./LaunchArt";
+import { LaunchArt, whenArtDecoded, whenPainted } from "./LaunchArt";
 
 export interface LaunchFlightProps {
   coverArt?: string;
@@ -70,7 +70,11 @@ export const LaunchFlight: React.FC<LaunchFlightProps> = ({
     let animations: Array<Animation> = [];
     let cancelled = false;
 
-    void whenArtPainted(art).then(() => {
+    const takeOff = async () => {
+      // Until the art can paint, this would cover the card with a black box.
+      await whenArtDecoded(art);
+      screen.style.opacity = "1";
+      await whenPainted();
       if (cancelled) {
         return;
       }
@@ -125,7 +129,8 @@ export const LaunchFlight: React.FC<LaunchFlightProps> = ({
           ),
         );
       }
-    });
+    };
+    void takeOff();
 
     return () => {
       cancelled = true;
@@ -137,7 +142,7 @@ export const LaunchFlight: React.FC<LaunchFlightProps> = ({
 
   return (
     <div
-      className="absolute overflow-hidden bg-black"
+      className="absolute overflow-hidden bg-black opacity-0"
       data-testid="launch-flight"
       ref={screenRef}
       style={frame(from)}

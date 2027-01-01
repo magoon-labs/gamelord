@@ -183,8 +183,8 @@ export const ArtFlightToGlass: Story = {
   ...ArtFlight,
   args: { ...ArtFlight.args, variant: "crt" },
   play: async (context) => {
-    await expect(context.canvas.getByTestId("crt-glass")).toBeVisible();
     await ArtFlight.play?.(context);
+    await expect(context.canvas.getByTestId("crt-glass")).toBeVisible();
     await expect(getComputedStyle(flyingArt(context.canvasElement)).opacity).toBe("0");
   },
 };

@@ -33,6 +33,8 @@ export const LaunchArt: React.FC<LaunchArtProps> = ({
         <img
           alt=""
           className={cn("h-full w-full", isWhole ? "object-contain" : "object-cover")}
+          // Paint the art together with what's around it, never a frame later.
+          decoding="sync"
           onLoad={({ currentTarget: image }) => {
             const art = { height: image.naturalHeight, width: image.naturalWidth };
             const screen = { height: image.clientHeight, width: image.clientWidth };
@@ -52,14 +54,18 @@ export const LaunchArt: React.FC<LaunchArtProps> = ({
   );
 };
 
-/** Resolves once the art inside `element` has decoded and had a chance to paint. */
-export async function whenArtPainted(element: HTMLElement): Promise<void> {
+/** Resolves once the art inside `element` is ready to paint. */
+export async function whenArtDecoded(element: HTMLElement): Promise<void> {
   try {
     await element.querySelector("img")?.decode();
   } catch {
     // A broken image must not hold up the game.
   }
-  await new Promise<void>((resolve) => {
+}
+
+/** Resolves once the page has had a chance to paint its latest changes. */
+export function whenPainted(): Promise<void> {
+  return new Promise((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
     // Hidden windows don't get animation frames.
     setTimeout(resolve, 100);

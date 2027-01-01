@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import { CrtGlass } from "./CrtGlass";
-import { LaunchArt, whenArtPainted } from "./LaunchArt";
+import { LaunchArt, whenArtDecoded, whenPainted } from "./LaunchArt";
 
 /**
  * - `crt`: black glass holds for a moment, then a bright line ignites on it and opens to the live game.
@@ -58,11 +58,13 @@ export const LaunchPowerOn: React.FC<LaunchPowerOnProps> = ({
   useEffect(() => {
     let cancelled = false;
     if (rootRef.current) {
-      void whenArtPainted(rootRef.current).then(() => {
-        if (!cancelled) {
-          callbacksRef.current.onCoverPainted?.();
-        }
-      });
+      void whenArtDecoded(rootRef.current)
+        .then(whenPainted)
+        .then(() => {
+          if (!cancelled) {
+            callbacksRef.current.onCoverPainted?.();
+          }
+        });
     }
     return () => {
       cancelled = true;
