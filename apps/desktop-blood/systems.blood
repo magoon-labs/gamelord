@@ -1,0 +1,117 @@
+/// The systems GameLord knows, and how their games are recognised by folder and file name.
+namespace gamelord_player.systems
+
+pub struct System {
+    id: str
+    name: str
+    /// Cores by preference, as in the Electron app.
+    cores: Vec<str>
+    /// File extensions of its games. A `.zip` also counts in a folder of its own.
+    extensions: Vec<str>
+    /// Folder names that mean this system, as lower-case words.
+    folders: Vec<str>
+    /// Files from the real console that its core can't start without.
+    bios: Vec<str> = Vec.new()
+    /// False while its cores need a graphics card, which the player can't give them yet.
+    playable: bool = true
+}
+
+fn system(id: str, name: str, cores: str, extensions: str, folders: str) -> System {
+    System { id: id.clone(), name: name.clone(), cores: cores.split(" "), extensions: extensions.split(" "), folders: folders.split("|") }
+}
+
+/// In the Electron app's order.
+pub fn all() -> Vec<System> {
+    [
+        system("nes", "NES", "fceumm nestopia mesen", "nes fds unf unif", "nes|famicom|nintendo entertainment system"),
+        system("snes", "SNES", "snes9x bsnes", "sfc smc swc fig", "snes|sfc|super nes|super famicom|super nintendo"),
+        system("genesis", "Genesis", "genesis_plus_gx picodrive", "md smd gen bin", "genesis|mega drive|megadrive"),
+        system("gb", "GB", "gambatte mgba", "gb sgb", "gb|game boy|gameboy"),
+        system("gbc", "GBC", "gambatte mgba", "gbc", "gbc|game boy color|gameboy color"),
+        system("gba", "GBA", "mgba vba_next", "gba agb", "gba|game boy advance|gameboy advance"),
+        System { playable: false, ..system("n64", "N64", "mupen64plus_next parallel_n64", "n64 z64 v64", "n64|nintendo 64") },
+        system("psx", "PS1", "pcsx_rearmed mednafen_psx_hw swanstation", "cue chd pbp m3u iso", "psx|ps1|playstation"),
+        System { playable: false, ..system("psp", "PSP", "ppsspp", "iso cso pbp", "psp|playstation portable") },
+        system("nds", "NDS", "desmume", "nds dsi ids", "nds|nintendo ds"),
+        System { bios: ["mpr-17933.bin", "sega_101.bin"], ..system("saturn", "Saturn", "mednafen_saturn", "cue chd ccd mdf m3u iso", "saturn") },
+        System { playable: false, ..system("gamecube", "GC", "dolphin", "gcm gcz rvz iso ciso", "gamecube|ngc") },
+        system("arcade", "Arcade", "mame", "zip 7z", "arcade|mame"),
+    ]
+}
+
+pub fn find(id: str) -> Option<System> {
+    for s in all() { if s.id == id { return .Some(s.clone()) } }
+    .None
+}
+
+/// The words of a folder's name, in lower case and with one space around each.
+fn words(name: str) -> str {
+    let out = " "
+    for byte in std.bytes.of_str(std.text.lower(name)) {
+        let letter = (byte >= 97u8 && byte <= 122u8) || (byte >= 48u8 && byte <= 57u8)
+        if letter { out.push(std.text.from_utf8([byte]) ?? "") } else if !out.ends_with(" ") { out.push(" ") }
+    }
+    if !out.ends_with(" ") { out.push(" ") }
+    out
+}
+
+/// The system a folder is named after. The longest match wins, so "Super Nintendo Entertainment
+/// System" isn't the NES and "Game Boy Color" isn't the Game Boy.
+pub fn for_folder(name: str) -> Option<str> {
+    let given = words(name)
+    let best: Option<str> = .None
+    let longest: u64 = 0
+    for s in all() {
+        for folder in s.folders {
+            // The Super Nintendo's name holds the NES's, and is the shorter of the two.
+            let size = folder.len() + if folder.starts_with("super ") { 100 } else { 0 }
+            if size > longest && given.contains(" $folder ") {
+                longest = size
+                best = .Some(s.id.clone())
+            }
+        }
+    }
+    best
+}
+
+/// Folders that hold no games to play.
+pub fn skips_folder(name: str) -> bool { set_apart(name) || words(name).contains(" bios ") }
+
+/// Names that mark recycle bins, hidden files and a collection's own notes.
+fn set_apart(name: str) -> bool { name.starts_with("#") || name.starts_with(".") || name.starts_with("_") }
+
+/// The extension of the file at `path` in lower case, or "".
+pub fn extension(path: str) -> str {
+    let file = gamelord_player.states.file_name(path)
+    let name = gamelord_player.states.stem(file)
+    if name.len() + 1 >= file.len() { "" } else { std.text.lower(file[name.len() + 1..file.len()]) }
+}
+
+/// Which of the systems in `known` a file is for, in a folder of `folder`'s system or of none ("").
+pub fn for_file(known: Vec<System>, file: str, folder: str) -> Option<str> {
+    let ext = extension(file)
+    if ext == "" || set_apart(file) { return .None }
+    if folder != "" {
+        for s in known {
+            if s.id == folder && (s.extensions.contains(ext) || ext == "zip") { return .Some(s.id.clone()) }
+        }
+    }
+    // Anywhere else, only a cartridge's extension says what it's for. Discs, archives and plain
+    // binaries could be for anything, including systems GameLord doesn't know.
+    if SHARED.contains(" $ext ") { return .None }
+    for s in known { if s.extensions.contains(ext) { return .Some(s.id.clone()) } }
+    .None
+}
+
+const SHARED: str = " bin zip 7z cue chd pbp m3u iso cso ciso ccd mdf rvz gcz "
+
+/// A file name's title, and the notes dumpers put after it, such as "(USA) [!]".
+pub fn split_title(name: str) -> (str, str) {
+    for at in 1..name.len() {
+        let open = name.byte(at)
+        if (open == 40u8 || open == 91u8) && name.byte(at - 1) == 32u8 {
+            return (name[0..at].trim().clone(), name[at..name.len()].trim().clone())
+        }
+    }
+    (name.clone(), "")
+}

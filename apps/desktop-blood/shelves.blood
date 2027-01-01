@@ -1,0 +1,180 @@
+/// The games found in the user's folders, and the file that remembers them between runs.
+namespace gamelord_player.shelves
+
+/// One folder's games for one system.
+@derive(std.Json, Eq)
+pub struct Shelf {
+    folder: str
+    system: str
+    files: Vec<str>
+}
+
+@derive(std.Json, Eq)
+pub struct Shelves {
+    /// The folders the user added.
+    roots: Vec<str> = Vec.new()
+    shelves: Vec<Shelf> = Vec.new()
+}
+
+/// What a scan learned about one folder.
+@derive(Eq)
+pub enum Found {
+    Games { folder: str, shelves: Vec<Shelf> }
+    /// The folder couldn't be read, so what's known about it still stands.
+    Unreadable { folder: str }
+}
+
+/// Whether `path` is `folder` or inside it.
+pub fn holds(folder: str, path: str) -> bool {
+    path == folder || (path.starts_with(folder) && (folder.ends_with("/") || path.byte(folder.len()) == 47u8))
+}
+
+/// Looks through `root` and everything in it. Stops early if `tell` returns false.
+pub fn scan(root: str, tell: |move Found| -> bool) needs { std.sys.Fs } {
+    let known = gamelord_player.systems.all()
+    // The innermost folder named after a system decides.
+    let named = ""
+    for name in root.split("/") { named = gamelord_player.systems.for_folder(name) ?? named.clone() }
+    let waiting: Vec<(str, str)> = [(root.clone(), named)]
+    while !waiting.is_empty() {
+        let (folder, system) = waiting.pop() ?? ("", "")
+        let listing = try std.sys.Fs.list(folder)
+        let .Ok(entries) = listing else {
+            if !tell(Found.Unreadable { folder }) { return }
+            continue
+        }
+        // A drive that isn't connected often leaves an empty folder behind.
+        if folder == root && entries.is_empty() {
+            let _ = tell(Found.Unreadable { folder })
+            return
+        }
+        let files: Vec<str> = Vec.new()
+        for i in 0..entries.len() {
+            // From the last, so that the first folder is looked through next.
+            let entry = entries[entries.len() - 1 - i]
+            if entry.kind == .Dir {
+                if !gamelord_player.systems.skips_folder(entry.name) {
+                    waiting.push((std.path.join(folder, entry.name), gamelord_player.systems.for_folder(entry.name) ?? system.clone()))
+                }
+            } else { files.push(entry.name.clone()) }
+        }
+        let shelves = sort_out(known, folder, system, files)
+        if !tell(Found.Games { folder, shelves }) { return }
+    }
+}
+
+/// Puts a folder's files on a shelf for each system.
+fn sort_out(known: Vec<gamelord_player.systems.System>, folder: str, system: str, files: Vec<str>) -> Vec<Shelf> needs { std.sys.Fs } {
+    let (playlists, listed) = read_playlists(folder, files)
+    let out: Vec<Shelf> = Vec.new()
+    for file in files {
+        if listed.contains(file) { continue }
+        if gamelord_player.systems.extension(file) == "m3u" && !playlists.contains(file) { continue }
+        let .Some(id) = gamelord_player.systems.for_file(known, file, system) else { continue }
+        let at: u64 = 0
+        while at < out.len() && out[at].system != id { at += 1 }
+        if at == out.len() { out.push(Shelf { folder: folder.clone(), system: id, files: Vec.new() }) }
+        out[at].files.push(file.clone())
+    }
+    out
+}
+
+/// The playlists whose discs are all here, and those discs: the playlist stands for them. One that
+/// names missing files can't be played, so its discs stay and it goes.
+fn read_playlists(folder: str, files: Vec<str>) -> (Set<str>, Set<str>) needs { std.sys.Fs } {
+    let playlists: Set<str> = Set.new()
+    let listed: Set<str> = Set.new()
+    let here: Set<str> = Set.new()
+    for file in files { let _ = here.insert(file.clone()) }
+    for file in files {
+        if gamelord_player.systems.extension(file) != "m3u" { continue }
+        let text = std.sys.Fs.read_text(std.path.join(folder, file)) ?? ""
+        let discs: Vec<str> = Vec.new()
+        let complete = true
+        for line in text.lines() {
+            let disc = line.trim()
+            if disc == "" || disc.starts_with("#") { continue }
+            if here.contains(disc) { discs.push(disc.clone()) } else { complete = false }
+        }
+        if !complete || discs.is_empty() { continue }
+        let _ = playlists.insert(file.clone())
+        for disc in discs { let _ = listed.insert(disc.clone()) }
+    }
+    (playlists, listed)
+}
+
+/// A scan in progress: which folders it has answered for.
+pub struct Progress {
+    root: str
+    seen: Set<str> = Set.new()
+    unreadable: Vec<str> = Vec.new()
+}
+
+/// Takes in one folder's news. Returns whether any game came or went.
+pub fn Shelves.take(mut s: Shelves, mut progress: Progress, move found: Found) -> bool {
+    match move found {
+        .Unreadable { folder } => {
+            progress.unreadable.push(folder)
+            false
+        }
+        .Games { folder, shelves } => {
+            let _ = progress.seen.insert(folder.clone())
+            let before: Vec<Shelf> = Vec.new()
+            let others: Vec<Shelf> = Vec.new()
+            for shelf in s.shelves { if shelf.folder == folder { before.push(shelf.clone()) } else { others.push(shelf.clone()) } }
+            if before == shelves { return false }
+            for shelf in shelves { others.push(shelf.clone()) }
+            s.shelves = others
+            true
+        }
+    }
+}
+
+/// Drops the folders under the scan's root that are gone. One inside a folder that couldn't be read
+/// may still be there, so it stays. Returns whether any game went.
+pub fn Shelves.finish(mut s: Shelves, progress: Progress) -> bool {
+    let kept: Vec<Shelf> = Vec.new()
+    for shelf in s.shelves {
+        let gone = holds(progress.root, shelf.folder) && !progress.seen.contains(shelf.folder)
+        for folder in progress.unreadable { if holds(folder, shelf.folder) { gone = false } }
+        if !gone { kept.push(shelf.clone()) }
+    }
+    let changed = kept.len() != s.shelves.len()
+    s.shelves = kept
+    changed
+}
+
+/// Adds a folder to look in. Returns false if it's already covered.
+pub fn Shelves.add(mut s: Shelves, folder: str) -> bool {
+    for root in s.roots { if holds(root, folder) { return false } }
+    // A wider folder replaces the ones inside it.
+    let roots: Vec<str> = Vec.new()
+    for root in s.roots { if !holds(folder, root) { roots.push(root.clone()) } }
+    roots.push(folder.clone())
+    s.roots = roots
+    true
+}
+
+/// Forgets a folder and its games. The files stay where they are.
+pub fn Shelves.remove(mut s: Shelves, folder: str) {
+    s.roots = [root.clone() for root in s.roots if root != folder]
+    s.shelves = [shelf.clone() for shelf in s.shelves if !holds(folder, shelf.folder)]
+}
+
+/// The remembered games, empty if there's no file yet, or nothing if the file can't be read. Then it's
+/// set aside as `PATH.damaged`, so that saving doesn't destroy it.
+pub fn load(path: str) -> Option<Shelves> needs { std.sys.Fs } {
+    try {
+        if !std.sys.Fs.exists(path)? { return .Some(Shelves {}) }
+        .Some(std.json.decode<Shelves>(std.sys.Fs.read_text(path)?)?)
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => {
+            let _ = try std.sys.Fs.rename(path, "$path.damaged")
+            .None
+        }
+    }
+}
+
+pub fn Shelves.save(s: Shelves, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    gamelord_player.files.replace(path, std.bytes.of_str(std.json.encode(s)))?
+}
