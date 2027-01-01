@@ -123,6 +123,7 @@ contextBridge.exposeInMainWorld("gamelord", {
       "launch-flight:start",
       "launch-flight:locate-card",
       "launch-flight:airborne",
+      "featureFlags:changed",
       "theme:systemChanged",
       "menu:openSettings",
       "menu:scanLibrary",
@@ -206,6 +207,12 @@ contextBridge.exposeInMainWorld("gamelord", {
     isCredentialPromptDismissed: () =>
       ipcRenderer.invoke("artwork:isCredentialPromptDismissed") as Promise<boolean>,
     dismissCredentialPrompt: () => ipcRenderer.invoke("artwork:dismissCredentialPrompt"),
+  },
+
+  // Feature flags (the renderer reads them with useFeatureFlag)
+  featureFlags: {
+    getAll: () => ipcRenderer.invoke("featureFlags:getAll"),
+    set: (id: string, enabled: boolean) => ipcRenderer.invoke("featureFlags:set", id, enabled),
   },
 
   // Platform info for conditional UI (e.g. window controls on non-macOS)

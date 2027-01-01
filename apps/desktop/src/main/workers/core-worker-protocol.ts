@@ -5,6 +5,8 @@
  * dedicated Electron utility process. Communication is via `postMessage`.
  */
 
+import type { FeatureFlagValues } from "../../types/featureFlags";
+
 // ---------------------------------------------------------------------------
 // Native addon types (duplicated here to avoid importing from Electron-
 // dependent modules — the worker cannot use `electron`'s `app` module)
@@ -111,6 +113,7 @@ export type WorkerCommand =
       initialDiscIndex?: number;
       /** Force-enable save states for HW-render cores (for testing). */
       forceHWSaveStates?: boolean;
+      featureFlags: FeatureFlagValues;
     }
   | { action: "pause" }
   | { action: "resume" }

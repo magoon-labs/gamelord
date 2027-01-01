@@ -7,6 +7,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { featureFlagStore } from "./lib/featureFlagStore";
 import "../app.css";
 
 // Restore theme preference before React mounts (prevents flash).
@@ -17,6 +18,8 @@ const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
 const shouldBeDark = savedTheme === "dark" || (savedTheme !== "light" && prefersDark); // 'system' or null → follow OS
 
 document.documentElement.classList.toggle("dark", shouldBeDark);
+
+void featureFlagStore.connect();
 
 const rootElement = document.getElementById("root");
 if (!rootElement) {

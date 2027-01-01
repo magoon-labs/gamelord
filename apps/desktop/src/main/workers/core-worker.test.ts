@@ -146,6 +146,7 @@ describe("core worker", () => {
       saveDir: tempDir,
       sramDir: tempDir,
       saveStatesDir: path.join(tempDir, "states"),
+      featureFlags: {},
     });
   });
 

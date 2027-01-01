@@ -49,6 +49,12 @@ apps/desktop/src/preload.ts   - Renderer API bridge
 
 `CheatDatabaseService.ts` keeps three downloaded cheat sources in `cheats/` under `userData` and refreshes each one weekly, starting when a game is launched. Because a game is running, `tar`, `unzip` and `rm` do the heavy file work in low-priority processes (`utils/backgroundProcess.ts`). Each source is built in a `.refresh-*` work folder and swapped in with two renames, so lookups always see one complete copy, and an interrupted refresh leaves the old one in place. The gamehacking.org packs stay as one zip per game, read on lookup: extracted, they are more than 450,000 files.
 
+## Feature Flags
+
+To ship something switched off, add it to `FEATURE_FLAGS` in `apps/desktop/src/types/featureFlags.ts`. That file says how to read a flag in each process. Settings > Experimental lists every flag, and is hidden while there are none.
+
+The main process owns the values (`FeatureFlagService.ts`) and sends changes to every open window. The emulation worker gets the values once, when it starts, so mark any flag it reads with `appliesOnNextLaunch`.
+
 ## Supported Cores
 
 - **NES:** fceumm (primary), nestopia, mesen

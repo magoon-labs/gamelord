@@ -18,6 +18,7 @@ import type {
 } from "./core-worker-protocol";
 import { filterForwardableLogs, extractSerialFromLog } from "./core-worker-protocol";
 import { DisplayLock } from "./display-lock";
+import { initFeatureFlags } from "./feature-flags";
 import { createScreenshotPng, type RgbaFrame } from "./frame-png";
 import { GameWindowPort } from "./game-window-port";
 import { listSaveStates, writeSaveState } from "./save-state-files";
@@ -211,6 +212,7 @@ async function takeScreenshot(outputPath?: string): Promise<string> {
 
 function initialize(command: Extract<WorkerCommand, { action: "init" }>): void {
   const { addonPath, corePath, systemDir, saveDir } = command;
+  initFeatureFlags(command.featureFlags);
 
   // Store paths for later use
   romPath = command.romPath;

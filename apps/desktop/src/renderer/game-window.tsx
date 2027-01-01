@@ -8,7 +8,10 @@ import { createRoot } from "react-dom/client";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { GameWindow } from "./components/GameWindow";
 import { DevAgentation } from "./components/DevAgentation";
+import { featureFlagStore } from "./lib/featureFlagStore";
 import "../game-window.css";
+
+void featureFlagStore.connect();
 
 const rootElement = document.getElementById("root");
 if (rootElement) {

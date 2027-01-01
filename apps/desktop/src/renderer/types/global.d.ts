@@ -155,6 +155,12 @@ export interface GamelordAPI {
     dismissCredentialPrompt: () => Promise<{ success: boolean }>;
   };
 
+  // Feature flags. Read them with useFeatureFlag, which checks the ID.
+  featureFlags: {
+    getAll: () => Promise<Record<string, boolean>>;
+    set: (id: string, enabled: boolean) => Promise<{ success: boolean; error?: string }>;
+  };
+
   // Auto-updates
   updates: {
     checkNow: () => Promise<void>;

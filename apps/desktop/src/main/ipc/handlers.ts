@@ -9,9 +9,11 @@ import { HomebrewService } from "../services/HomebrewService";
 import { CheatDatabaseService } from "../services/CheatDatabaseService";
 import { CheatPersistenceService } from "../services/CheatPersistenceService";
 import { ScreenScraperError } from "../services/ScreenScraperClient";
+import { FeatureFlagService } from "../services/FeatureFlagService";
 import { GameWindowManager } from "../GameWindowManager";
 import type { LaunchFlight } from "../launchFlight";
 import type { AutoUpdaterService } from "../services/AutoUpdaterService";
+import { FEATURE_FLAGS } from "../../types/featureFlags";
 import { Game, GameSystem } from "../../types/library";
 import type { AmbiguousRomFile } from "../services/LibraryService";
 import { ipcLog } from "../logger";
@@ -34,6 +36,7 @@ export class IPCHandlers {
   private gameWindowManager: GameWindowManager;
   private cheatDatabaseService: CheatDatabaseService;
   private cheatPersistenceService: CheatPersistenceService;
+  private featureFlags = new FeatureFlagService(FEATURE_FLAGS);
   private autoUpdater: AutoUpdaterService | null = null;
   private pendingResumeDialogs = new Map<string, (response: ResumeDialogResponse) => void>();
   /**
@@ -61,6 +64,7 @@ export class IPCHandlers {
     this.setupLibraryHandlers();
     this.setupArtworkHandlers();
     this.setupDialogHandlers();
+    this.setupFeatureFlagHandlers();
 
     // Import bundled homebrew ROMs on first launch (async, non-blocking).
     // Notifies the renderer when done so it can reload the library.
@@ -252,6 +256,7 @@ export class IPCHandlers {
             discPaths,
             initialDiscIndex,
             forceHWSaveStates: true,
+            featureFlags: this.featureFlags.getAll(),
           });
 
           // Store the worker client on the emulator manager for control routing
@@ -942,6 +947,23 @@ export class IPCHandlers {
 
     ipcMain.handle("artwork:dismissCredentialPrompt", async () => {
       await this.artworkService.dismissCredentialPrompt();
+      return { success: true };
+    });
+  }
+
+  private setupFeatureFlagHandlers(): void {
+    ipcMain.handle("featureFlags:getAll", () => this.featureFlags.getAll());
+
+    ipcMain.handle("featureFlags:set", (_event, id: string, enabled: boolean) => {
+      try {
+        this.featureFlags.set(id, enabled);
+      } catch (error) {
+        ipcLog.error("Failed to save feature flag:", error);
+        return { success: false, error: errorMessage(error) };
+      }
+      for (const window of BrowserWindow.getAllWindows()) {
+        window.webContents.send("featureFlags:changed", this.featureFlags.getAll());
+      }
       return { success: true };
     });
   }
