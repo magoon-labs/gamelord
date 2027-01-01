@@ -45,6 +45,10 @@ packages/ui/webgl/            - WebGL renderer and shader presets
 apps/desktop/src/preload.ts   - Renderer API bridge
 ```
 
+## Cheat Databases
+
+`CheatDatabaseService.ts` keeps three downloaded cheat sources in `cheats/` under `userData` and refreshes each one weekly, starting when a game is launched. Because a game is running, `tar`, `unzip` and `rm` do the heavy file work in low-priority processes (`utils/backgroundProcess.ts`). Each source is built in a `.refresh-*` work folder and swapped in with two renames, so lookups always see one complete copy, and an interrupted refresh leaves the old one in place. The gamehacking.org packs stay as one zip per game, read on lookup: extracted, they are more than 450,000 files.
+
 ## Supported Cores
 
 - **NES:** fceumm (primary), nestopia, mesen

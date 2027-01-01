@@ -1019,6 +1019,7 @@ export class IPCHandlers {
     // async shutdown — the utility process can be torn down by Electron
     // before the shutdown handshake completes.
     this.emulatorManager.prepareForQuit();
+    this.cheatDatabaseService.dispose();
 
     // Game windows are only destroyed after cleanup resolves, too late for
     // their play sessions to be written before the process exits.
