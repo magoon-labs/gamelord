@@ -20,10 +20,10 @@ export function DecadeFilterSelect({ decades, onValueChange, value }: DecadeFilt
     <Select onValueChange={onValueChange} value={value}>
       <SelectTrigger aria-label="Filter by decade" className="w-[150px]">
         <Calendar className="h-4 w-4 mr-2 shrink-0" />
-        <SelectValue placeholder="Decade" />
+        <SelectValue placeholder="Era" />
       </SelectTrigger>
       <SelectContent>
-        <SelectItem value={ALL_DECADES}>All Decades</SelectItem>
+        <SelectItem value={ALL_DECADES}>All Eras</SelectItem>
         {decades.map((decade) => (
           <SelectItem key={decade} value={decade}>
             {decade}

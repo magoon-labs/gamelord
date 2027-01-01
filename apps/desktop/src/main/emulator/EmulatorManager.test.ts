@@ -46,7 +46,6 @@ vi.mock("./CoreDownloader", async () => {
   return { CoreDownloader: FakeCoreDownloader };
 });
 
-vi.mock("./RetroArchCore");
 vi.mock("./LibretroNativeCore", async () => {
   const { EventEmitter } = await import("node:events");
   class FakeLibretroNativeCore extends EventEmitter {
@@ -152,6 +151,41 @@ describe("EmulatorManager — power save blocker", () => {
   });
 });
 
+describe("EmulatorManager — emulator selection", () => {
+  it("offers only the native emulator, even with a RetroArch app installed", () => {
+    vi.mocked(fs.existsSync).mockReturnValue(true);
+    try {
+      const manager = new EmulatorManager();
+      expect(manager.getAvailableEmulators().map((emulator) => emulator.id)).toEqual([
+        "libretro-native",
+      ]);
+    } finally {
+      vi.mocked(fs.existsSync).mockReturnValue(false);
+    }
+  });
+
+  it.each(["nes", "snes", "genesis", "gb", "gbc", "gba", "n64", "psx", "saturn", "gamecube"])(
+    "launches %s games with the native emulator",
+    async (systemId) => {
+      const manager = new EmulatorManager();
+      const launched = vi.fn();
+      manager.on("gameLaunched", launched);
+
+      await manager.launchGame("/rom", systemId);
+
+      expect(launched).toHaveBeenCalledWith(
+        expect.objectContaining({ emulatorId: "libretro-native", systemId }),
+      );
+    },
+  );
+
+  it("rejects a system no emulator supports", async () => {
+    await expect(new EmulatorManager().launchGame("/rom", "unknown")).rejects.toThrow(
+      "No emulator found for system: unknown",
+    );
+  });
+});
+
 describe("EmulatorManager — activeCoreId normalization", () => {
   let manager: EmulatorManager;
 
@@ -161,12 +195,12 @@ describe("EmulatorManager — activeCoreId normalization", () => {
   });
 
   it("strips _libretro suffix when coreName is explicitly provided", async () => {
-    await manager.launchGame("/rom.cue", "psx", undefined, undefined, "swanstation_libretro");
+    await manager.launchGame("/rom.cue", "psx", undefined, "swanstation_libretro");
     expect(manager.getActiveCoreId()).toBe("swanstation");
   });
 
   it("strips _libretro suffix for other cores too", async () => {
-    await manager.launchGame("/rom.nes", "nes", undefined, undefined, "fceumm_libretro");
+    await manager.launchGame("/rom.nes", "nes", undefined, "fceumm_libretro");
     expect(manager.getActiveCoreId()).toBe("fceumm");
   });
 

@@ -17,9 +17,6 @@ function parseDecadeStart(releaseDate?: string): number | undefined {
 }
 
 function formatDecadeStart(decadeStart: number): string {
-  if (decadeStart >= 1900 && decadeStart < 2000) {
-    return `${String(decadeStart % 100).padStart(2, "0")}s`;
-  }
   return `${decadeStart}s`;
 }
 

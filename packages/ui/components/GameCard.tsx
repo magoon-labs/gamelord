@@ -59,19 +59,43 @@ export interface GameCardProps {
   game: Game;
   /** Factory function that returns menu items. Called lazily when dropdown opens. Preferred over menuItems for memoization. */
   getMenuItems?: (game: Game) => Array<GameCardMenuItem>;
+  /** Whether the cover art has left the card to fly to the game window. */
+  isAirborne?: boolean;
   /** Whether this game is currently being launched. Shows a shimmer overlay and wait cursor. */
   isLaunching?: boolean;
   /** Menu items shown in the options dropdown on hover. */
   menuItems?: Array<GameCardMenuItem>;
   /** @deprecated Use menuItems instead for dropdown menu support. */
   onOptions?: (game: Game) => void;
-  onPlay: (game: Game, cardRect?: DOMRect) => void;
+  onPlay: (game: Game) => void;
   /** Called when the user toggles the favorite heart on this card. */
   onToggleFavorite?: (game: Game) => void;
   /** Ref forwarded to the root Card element (used for FLIP measurements). */
   ref?: React.Ref<HTMLDivElement>;
   /** Inline styles forwarded to the root card element (useful for animation delays). */
   style?: React.CSSProperties;
+}
+
+const ACTIVE_SCALE = 1.15;
+
+/**
+ * Where a game's card is in the viewport once it has finished scaling up for
+ * launch, or null if it isn't on screen.
+ */
+export function findLaunchingCard(gameId: string): DOMRect | null {
+  const card = document.querySelector<HTMLElement>(`[data-game-id="${CSS.escape(gameId)}"]`);
+  if (!card) {
+    return null;
+  }
+  const { x, y, width, height } = card.getBoundingClientRect();
+  const centerX = x + width / 2;
+  const centerY = y + height / 2;
+  if (centerX < 0 || centerY < 0 || centerX > innerWidth || centerY > innerHeight) {
+    return null;
+  }
+  const fullWidth = card.offsetWidth * ACTIVE_SCALE;
+  const fullHeight = card.offsetHeight * ACTIVE_SCALE;
+  return new DOMRect(centerX - fullWidth / 2, centerY - fullHeight / 2, fullWidth, fullHeight);
 }
 
 export const GameCard: React.FC<GameCardProps> = React.memo(
@@ -81,6 +105,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
     disabled,
     game,
     getMenuItems,
+    isAirborne,
     isLaunching,
     menuItems: menuItemsProp,
     onOptions,
@@ -101,8 +126,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
         return;
       }
       e.preventDefault();
-      const rect = e.currentTarget.getBoundingClientRect();
-      onPlay(game, rect);
+      onPlay(game);
     };
 
     // Enter and Space start the game only when the card itself has focus. Events
@@ -114,8 +138,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
       }
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        const rect = e.currentTarget.getBoundingClientRect();
-        onPlay(game, rect);
+        onPlay(game);
       }
     };
 
@@ -167,7 +190,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
     const { edgeTranslate, onPointerEnter, onPointerLeave } = useEdgeAwareHover({
       disabled,
       locked: isLaunching,
-      scaleFactor: 1.15,
+      scaleFactor: ACTIVE_SCALE,
     });
 
     // Merge edge-aware translate into existing style prop
@@ -205,6 +228,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
           isLaunching && "game-card-active cursor-wait z-10 scale-[1.15]",
           className,
         )}
+        data-game-id={game.id}
         onClick={handlePlay}
         onKeyDown={handleKeyDown}
         onPointerEnter={onPointerEnter}
@@ -215,8 +239,13 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
         tabIndex={0}
         title={game.title}
       >
-        <CardContent className="p-0 game-card-inner">
-          <div className="relative bg-muted overflow-hidden h-full">
+        <CardContent className="p-0 game-card-inner bg-card">
+          <div
+            className={cn(
+              "relative bg-muted overflow-hidden h-full transition-opacity",
+              isAirborne ? "opacity-0 duration-0" : "duration-500",
+            )}
+          >
             {/*
              * Cover art image — ALWAYS in the DOM so React never has to mount/
              * unmount it during animation. Hidden via opacity-0 until the
@@ -395,6 +424,7 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
       prev.onOptions === next.onOptions &&
       prev.onToggleFavorite === next.onToggleFavorite &&
       prev.artworkSyncStore === next.artworkSyncStore &&
+      prev.isAirborne === next.isAirborne &&
       prev.isLaunching === next.isLaunching &&
       prev.disabled === next.disabled &&
       prev.className === next.className &&

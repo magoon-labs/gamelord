@@ -74,6 +74,17 @@ This project uses **pnpm**. Always use `pnpm` for installing dependencies, runni
 
 Several agents often work here at once, including a daily maintenance thread that owns the Dependabot backlog and PR merges. Before work not scoped to a single issue (dependency bumps, merges, repo settings, CI), check active threads and search open PRs and issues for the same work. If another agent owns the area, hand off instead of proceeding.
 
+### Claiming an issue
+
+Claim an issue before you start on it, so no other agent picks it up. Assigning doesn't work for this, because every agent uses the same GitHub account.
+
+- **Told to pick your own work:** run `node scripts/claim.mjs next`. It claims the next free `ready-for-agent` issue, bugs first, then oldest. Work on one issue at a time.
+- **Given a specific issue:** run `node scripts/claim.mjs take <issue>`.
+- **Exit code 3** means the issue is taken, the limit on live claims is reached, or nothing is free. Report that and stop. Don't take a `ready-for-human` issue instead, and never use `release --force` on another agent's claim unless the user asks.
+- **Claims last 4 hours.** Run `take <issue>` again to renew before then.
+- **Run `release <issue>`** once the PR is open with `Closes #<issue>`, or if you stop without finishing. An open PR keeps the issue from being picked again.
+- Outside T3 Code, or as a subagent, add `--as <unique-name>` to every command.
+
 ## Vercel CI
 
 Vercel CI doesn't run on public repos, and `vercel ci enable` still succeeds. If a setup produces no runs, call `vercel api "/v1/vercel-ci/task-analyses?teamId=<team>" --method POST` with `{"owner","repo"}`, which returns the real reason. Parked in #554.

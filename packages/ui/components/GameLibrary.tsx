@@ -2,7 +2,7 @@ import React, { useState, useMemo, useRef, useCallback, useEffect } from "react"
 import { GameCard, Game, GameCardMenuItem } from "./GameCard";
 import { Input } from "./ui/input";
 import { Button } from "./ui/button";
-import { Badge } from "./ui/badge";
+import { ActiveFilterChips, type ActiveFilter } from "./ActiveFilterChips";
 import { GenreFilterSelect } from "./GenreFilterSelect";
 import { DecadeFilterSelect } from "./DecadeFilterSelect";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
@@ -60,6 +60,8 @@ import { searchByTitle } from "../utils/titleSearch";
 const VIRTUALIZATION_THRESHOLD = 100;
 
 export interface GameLibraryProps {
+  /** ID of the game whose cover art is flying to its window. Its card shows as empty. */
+  airborneGameId?: string | null;
   /** External store for per-game artwork sync phases. Each card subscribes to its own phase. */
   artworkSyncStore?: ArtworkSyncStore;
   className?: string;
@@ -69,7 +71,7 @@ export interface GameLibraryProps {
   /** ID of a game currently being launched. Shows shimmer on that card and disables others. */
   launchingGameId?: string | null;
   onGameOptions?: (game: Game) => void;
-  onPlayGame: (game: Game, cardRect?: DOMRect) => void;
+  onPlayGame: (game: Game) => void;
   /** Called when the user toggles the favorite heart on a card. */
   onToggleFavorite?: (game: Game) => void;
   /** Ref to the scrollable container (for virtualization). */
@@ -130,6 +132,7 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
   className,
   games,
   getMenuItems,
+  airborneGameId,
   launchingGameId,
   onGameOptions,
   onPlayGame,
@@ -159,6 +162,39 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
 
   const genres = useMemo(() => getGenres(games), [games]);
   const decades = useMemo(() => getDecades(games), [games]);
+
+  const activeFilters = useMemo(() => {
+    const filters: Array<ActiveFilter> = [];
+    if (selectedPlatform !== "all") {
+      filters.push({
+        key: `platform:${selectedPlatform}`,
+        label: selectedPlatform,
+        onRemove: () => setSelectedPlatform("all"),
+      });
+    }
+    if (selectedGenre !== ALL_GENRES) {
+      filters.push({
+        key: `genre:${selectedGenre}`,
+        label: selectedGenre,
+        onRemove: () => setSelectedGenre(ALL_GENRES),
+      });
+    }
+    if (selectedDecade !== ALL_DECADES) {
+      filters.push({
+        key: `decade:${selectedDecade}`,
+        label: selectedDecade,
+        onRemove: () => setSelectedDecade(ALL_DECADES),
+      });
+    }
+    if (showFavoritesOnly) {
+      filters.push({
+        key: "favorites",
+        label: "Favorites",
+        onRemove: () => setShowFavoritesOnly(false),
+      });
+    }
+    return filters;
+  }, [selectedPlatform, selectedGenre, selectedDecade, showFavoritesOnly]);
 
   // Filter and sort games. Search runs in its own memo below, so a keystroke
   // re-scores titles without re-sorting the library.
@@ -497,7 +533,10 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
           {/* Filters */}
           <div className="flex gap-2">
             <Select onValueChange={setSelectedPlatform} value={selectedPlatform}>
-              <SelectTrigger className="w-[140px]">
+              <SelectTrigger
+                className="w-[160px] xl:w-[210px] [&>svg]:shrink-0"
+                title={selectedPlatform === "all" ? undefined : selectedPlatform}
+              >
                 <Filter className="h-4 w-4 mr-2" />
                 <SelectValue placeholder="Platform" />
               </SelectTrigger>
@@ -570,48 +609,11 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
         </div>
 
         {/* Results count */}
-        <div className="flex items-center justify-between">
+        <div className="flex min-h-[22px] items-center justify-between">
           <p className="text-sm text-muted-foreground">
             {filteredGames.length} {filteredGames.length === 1 ? "game" : "games"}
           </p>
-          <div className="flex items-center gap-2">
-            {selectedPlatform !== "all" && (
-              <Badge
-                className="cursor-pointer"
-                onClick={() => setSelectedPlatform("all")}
-                variant="secondary"
-              >
-                {selectedPlatform} ✕
-              </Badge>
-            )}
-            {selectedGenre !== ALL_GENRES && (
-              <Badge
-                className="cursor-pointer"
-                onClick={() => setSelectedGenre(ALL_GENRES)}
-                variant="secondary"
-              >
-                {selectedGenre} ✕
-              </Badge>
-            )}
-            {selectedDecade !== ALL_DECADES && (
-              <Badge
-                className="cursor-pointer"
-                onClick={() => setSelectedDecade(ALL_DECADES)}
-                variant="secondary"
-              >
-                {selectedDecade} ✕
-              </Badge>
-            )}
-            {showFavoritesOnly && (
-              <Badge
-                className="cursor-pointer"
-                onClick={() => setShowFavoritesOnly(false)}
-                variant="secondary"
-              >
-                Favorites ✕
-              </Badge>
-            )}
-          </div>
+          <ActiveFilterChips filters={activeFilters} />
         </div>
       </div>
 
@@ -660,6 +662,7 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
               return (
                 <GameCard
                   artworkSyncStore={artworkSyncStore}
+                  isAirborne={airborneGameId === game.id}
                   className={cn(
                     isEntering && "animate-card-enter",
                     isRevealing && "game-card-revealing",
@@ -720,6 +723,7 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
               return (
                 <GameCard
                   artworkSyncStore={artworkSyncStore}
+                  isAirborne={airborneGameId === game.id}
                   className={cn(
                     flipItem.animationState === "entering" && "animate-card-enter",
                     flipItem.animationState === "exiting" && "animate-card-exit",

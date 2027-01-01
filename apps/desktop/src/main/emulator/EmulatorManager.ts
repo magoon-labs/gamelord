@@ -1,7 +1,6 @@
 import { EventEmitter } from "node:events";
 import { app, powerSaveBlocker } from "electron";
-import { EmulatorCore, EmulatorInfo, EmulatorLaunchOptions } from "./EmulatorCore";
-import { RetroArchCore } from "./RetroArchCore";
+import { EmulatorCore, EmulatorInfo } from "./EmulatorCore";
 import { LibretroNativeCore } from "./LibretroNativeCore";
 import { EmulationWorkerClient } from "./EmulationWorkerClient";
 import type { SaveStateMetadata } from "../workers/core-worker-protocol";
@@ -10,12 +9,6 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
 
-/**
- * Systems whose libretro cores require hardware-accelerated rendering
- * (OpenGL/Vulkan via RETRO_ENVIRONMENT_SET_HW_RENDER). The native addon
- * only supports software rendering, so these systems must use RetroArch
- * which manages its own GPU context.
- */
 /**
  * Systems that require BIOS files to run. Maps system ID to an array of
  * required filenames that must be present in the BIOS directory.
@@ -88,106 +81,41 @@ export class EmulatorManager extends EventEmitter {
   }
 
   /**
-   * Discover available emulators on the system
+   * Register the available emulators
    */
   private discoverEmulators(): void {
-    // Check for RetroArch
-    const retroarchPaths = this.findRetroArchInstallation();
-    if (retroarchPaths.length > 0) {
-      this.availableEmulators.set("retroarch", {
-        features: {
-          saveStates: true,
-          screenshots: true,
-          pauseResume: true,
-          reset: true,
-          fastForward: true,
-          rewind: true,
-          shaders: true,
-          cheats: true,
-        },
-        id: "retroarch",
-        name: "RetroArch",
-        path: retroarchPaths[0],
-        supportedSystems: [
-          "nes",
-          "snes",
-          "genesis",
-          "gb",
-          "gbc",
-          "gba",
-          "n64",
-          "psx",
-          "saturn",
-          "gamecube",
-        ],
-        type: "retroarch",
-      });
-    }
-
-    // Check for libretro cores (native mode — no RetroArch process needed)
-    // Always register native mode; cores will be downloaded on demand
-    const coresPath = this.coreDownloader.getCoresDirectory();
-    {
-      this.availableEmulators.set("libretro-native", {
-        features: {
-          saveStates: true,
-          screenshots: true,
-          pauseResume: true,
-          reset: true,
-          fastForward: true,
-          rewind: false,
-          shaders: false,
-          cheats: false,
-        },
-        id: "libretro-native",
-        name: "LibretroNative",
-        path: coresPath,
-        supportedSystems: [
-          "nes",
-          "snes",
-          "genesis",
-          "gb",
-          "gbc",
-          "gba",
-          "n64",
-          "psx",
-          "saturn",
-          "psp",
-          "nds",
-          "gamecube",
-          "arcade",
-        ],
-        type: "libretro-native",
-      });
-    }
-  }
-
-  /**
-   * Find RetroArch installation on the system
-   */
-  private findRetroArchInstallation(): Array<string> {
-    const possiblePaths: Array<string> = [];
-
-    if (process.platform === "darwin") {
-      possiblePaths.push(
-        "/Applications/RetroArch.app/Contents/MacOS/RetroArch",
-        path.join(os.homedir(), "Applications/RetroArch.app/Contents/MacOS/RetroArch"),
-      );
-    } else if (process.platform === "win32") {
-      possiblePaths.push(
-        String.raw`C:\Program Files\RetroArch\retroarch.exe`,
-        String.raw`C:\Program Files (x86)\RetroArch\retroarch.exe`,
-        path.join(os.homedir(), String.raw`AppData\Roaming\RetroArch\retroarch.exe`),
-      );
-    } else if (process.platform === "linux") {
-      possiblePaths.push(
-        "/usr/bin/retroarch",
-        "/usr/local/bin/retroarch",
-        path.join(os.homedir(), ".local/bin/retroarch"),
-      );
-    }
-
-    return possiblePaths.filter((p) => fs.existsSync(p));
+    // Always registered: missing cores are downloaded when a game launches.
+    this.availableEmulators.set("libretro-native", {
+      features: {
+        saveStates: true,
+        screenshots: true,
+        pauseResume: true,
+        reset: true,
+        fastForward: true,
+        rewind: false,
+        shaders: false,
+        cheats: false,
+      },
+      id: "libretro-native",
+      name: "LibretroNative",
+      path: this.coreDownloader.getCoresDirectory(),
+      supportedSystems: [
+        "nes",
+        "snes",
+        "genesis",
+        "gb",
+        "gbc",
+        "gba",
+        "n64",
+        "psx",
+        "saturn",
+        "psp",
+        "nds",
+        "gamecube",
+        "arcade",
+      ],
+      type: "libretro-native",
+    });
   }
 
   /**
@@ -220,7 +148,6 @@ export class EmulatorManager extends EventEmitter {
     romPath: string,
     systemId: string,
     emulatorId?: string,
-    extraArgs?: Array<string>,
     coreName?: string,
   ): Promise<void> {
     // Close current emulator if running
@@ -238,47 +165,31 @@ export class EmulatorManager extends EventEmitter {
     }
 
     // Create emulator instance
-    this.currentEmulator = await this.createEmulatorInstance(emulatorInfo, systemId);
+    this.currentEmulator = this.createEmulatorInstance(emulatorInfo);
 
     // Setup event forwarding
     this.setupEventForwarding(this.currentEmulator);
 
-    // Get core path for the system (RetroArch or native libretro)
-    const options: EmulatorLaunchOptions = {};
-    if (emulatorInfo.type === "retroarch" || emulatorInfo.type === "libretro-native") {
-      if (coreName) {
-        // Use the specific core requested by the user
-        options.corePath = this.coreDownloader.getCorePath(coreName) ?? undefined;
-        if (!options.corePath) {
-          options.corePath = await this.coreDownloader.downloadCore(coreName, systemId);
-        }
-      } else {
-        options.corePath = this.getCorePathForSystem(systemId) ?? undefined;
-        if (!options.corePath) {
-          // Auto-download the preferred core
-          options.corePath = await this.coreDownloader.downloadCoreForSystem(systemId);
-        }
-      }
-    }
+    // Use the requested core, or the best installed one for the system.
+    // Download it if it's missing.
+    const corePath = coreName
+      ? (this.coreDownloader.getCorePath(coreName) ??
+        (await this.coreDownloader.downloadCore(coreName, systemId)))
+      : (this.getCorePathForSystem(systemId) ??
+        (await this.coreDownloader.downloadCoreForSystem(systemId)));
 
     // Track the active core identifier for feature gating (e.g. chtdb cheats).
     // Extract from the core filename if no explicit coreName was provided.
     if (coreName) {
       this.activeCoreId = coreName.replace(/_libretro$/, "");
-    } else if (options.corePath) {
-      // Core path like ".../cores/mednafen_psx_hw_libretro.dylib" → "mednafen_psx_hw"
-      const coreFilename = path.basename(options.corePath);
-      this.activeCoreId = coreFilename.replace(/_libretro\..+$/, "");
     } else {
-      this.activeCoreId = null;
-    }
-
-    if (extraArgs) {
-      options.extraArgs = extraArgs;
+      // Core path like ".../cores/mednafen_psx_hw_libretro.dylib" → "mednafen_psx_hw"
+      const coreFilename = path.basename(corePath);
+      this.activeCoreId = coreFilename.replace(/_libretro\..+$/, "");
     }
 
     // Launch the game
-    await this.currentEmulator.launch(romPath, options);
+    await this.currentEmulator.launch(romPath, { corePath });
 
     this.startPowerSaveBlocker();
 
@@ -292,16 +203,8 @@ export class EmulatorManager extends EventEmitter {
   /**
    * Create an emulator instance based on emulator info
    */
-  private async createEmulatorInstance(
-    emulatorInfo: EmulatorInfo,
-    systemId: string,
-  ): Promise<EmulatorCore> {
+  private createEmulatorInstance(emulatorInfo: EmulatorInfo): EmulatorCore {
     switch (emulatorInfo.type) {
-      case "retroarch": {
-        const corePath = this.getCorePathForSystem(systemId);
-        return new RetroArchCore(emulatorInfo.path, corePath ?? undefined);
-      }
-
       case "libretro-native": {
         return new LibretroNativeCore(emulatorInfo.path);
       }
@@ -384,22 +287,6 @@ export class EmulatorManager extends EventEmitter {
    * Select the best emulator for a given system
    */
   private selectBestEmulator(systemId: string): EmulatorInfo | undefined {
-    // Prefer native libretro core loading (single-window, no external process).
-    // Cores will be auto-downloaded if missing during the launch flow.
-    // HW-rendered cores (GameCube, etc.) are supported via the native addon's
-    // OpenGL offscreen context + PBO readback pipeline.
-    const native = this.availableEmulators.get("libretro-native");
-    if (native && native.supportedSystems.includes(systemId)) {
-      return native;
-    }
-
-    // Fall back to RetroArch process mode
-    const retroarch = this.availableEmulators.get("retroarch");
-    if (retroarch && retroarch.supportedSystems.includes(systemId)) {
-      return retroarch;
-    }
-
-    // Try to find any other compatible emulator
     for (const emulator of this.availableEmulators.values()) {
       if (emulator.supportedSystems.includes(systemId)) {
         return emulator;
@@ -432,7 +319,7 @@ export class EmulatorManager extends EventEmitter {
   }
 
   /**
-   * Set the worker client for native mode emulation.
+   * Set the worker client that runs the game.
    * Called by IPCHandlers after spawning the utility process.
    */
   setWorkerClient(client: EmulationWorkerClient | null): void {
@@ -453,7 +340,7 @@ export class EmulatorManager extends EventEmitter {
   }
 
   /**
-   * Get the current worker client (if in native mode).
+   * Get the current worker client, if a game is running.
    */
   getWorkerClient(): EmulationWorkerClient | null {
     return this.workerClient;
@@ -679,23 +566,9 @@ export class EmulatorManager extends EventEmitter {
   }
 
   /**
-   * Get the currently running emulator's process ID
-   */
-  getCurrentEmulatorPid(): number | undefined {
-    return this.currentEmulator?.getProcessId();
-  }
-
-  /**
    * Get the current emulator instance (for native core access).
    */
   getCurrentEmulator(): EmulatorCore | null {
     return this.currentEmulator;
-  }
-
-  /**
-   * Check if the current emulator is using native libretro core loading.
-   */
-  isNativeMode(): boolean {
-    return this.currentEmulator instanceof LibretroNativeCore;
   }
 }

@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { createInflateRaw } from "node:zlib";
+import { createInflateRaw, inflateRawSync } from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
 
@@ -74,6 +74,26 @@ function getDataOffset(buf: Buffer, entry: ZipEntry): number {
   const fileNameLength = buf.readUInt16LE(offset + 26);
   const extraFieldLength = buf.readUInt16LE(offset + 28);
   return offset + 30 + fileNameLength + extraFieldLength;
+}
+
+/**
+ * Decompresses every file in an in-memory zip archive, without touching disk.
+ * Synchronous, so only use it on small archives.
+ */
+export function readFilesFromZip(buf: Buffer): Array<{ data: Buffer; fileName: string }> {
+  return parseZipEntries(buf)
+    .filter((entry) => !entry.fileName.endsWith("/"))
+    .map((entry) => {
+      const dataOffset = getDataOffset(buf, entry);
+      const stored = buf.subarray(dataOffset, dataOffset + entry.compressedSize);
+      if (entry.compressionMethod === 0) {
+        return { data: stored, fileName: entry.fileName };
+      }
+      if (entry.compressionMethod === 8) {
+        return { data: inflateRawSync(stored), fileName: entry.fileName };
+      }
+      throw new Error(`Unsupported compression method: ${entry.compressionMethod}`);
+    });
 }
 
 /**
