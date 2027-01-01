@@ -52,6 +52,7 @@ import { GameInput } from "../lib/input/game-input";
 import { GAME_FRAME_PORT_MESSAGE } from "../../types/gameFramePort";
 import { DevBranchBadge } from "./DevBranchBadge";
 import { EmulationErrorDialog } from "./EmulationErrorDialog";
+import { InputDebugPanel } from "./InputDebugPanel";
 import { PowerOffAnimation, PowerOnAnimation } from "./animations";
 import { getDisplayType } from "../../types/displayType";
 import { useGamepad } from "../hooks/useGamepad";
@@ -107,6 +108,10 @@ export const GameWindow: React.FC = () => {
   const [showFps, setShowFps] = useState(() => {
     return localStorage.getItem("gamelord:showFps") === "true";
   });
+  const [showInputDebug, setShowInputDebug] = useState(() => {
+    return localStorage.getItem("gamelord:showInputDebug") === "true";
+  });
+  const [coreId, setCoreId] = useState<string | null>(null);
   const [showAgentation, setShowAgentation] = useState(() => {
     return localStorage.getItem("gamelord:showAgentation") === "true";
   });
@@ -333,7 +338,7 @@ export const GameWindow: React.FC = () => {
 
   // Polls while paused too, so a button let go during a pause isn't still held
   // when the game resumes.
-  const { connectedCount: connectedGamepads } = useGamepad({
+  const { connectedCount: connectedGamepads, getMapping: getGamepadMapping } = useGamepad({
     gameInput: gameInput.sendButton,
     gameInputAnalog: gameInput.sendAnalog,
     enabled: mode === "native",
@@ -502,6 +507,8 @@ export const GameWindow: React.FC = () => {
     api.on("game:save-states-supported", (raw: unknown) => {
       setSaveStatesSupported(raw as boolean);
     });
+
+    api.on("game:core-id", (raw: unknown) => setCoreId(raw as string | null));
 
     api.on("overlay:show-controls", (raw: unknown) => {
       setShowControls(raw as boolean);
@@ -768,6 +775,10 @@ export const GameWindow: React.FC = () => {
     localStorage.setItem("gamelord:showFps", String(showFps));
   }, [showFps]);
 
+  useEffect(() => {
+    localStorage.setItem("gamelord:showInputDebug", String(showInputDebug));
+  }, [showInputDebug]);
+
   // Toggle Agentation toolbar visibility via body class (portal renders to body)
   useEffect(() => {
     localStorage.setItem("gamelord:showAgentation", String(showAgentation));
@@ -899,6 +910,10 @@ export const GameWindow: React.FC = () => {
           }
           return willOpen;
         });
+      }
+      if (e.key === "F3" && !e.repeat) {
+        e.preventDefault();
+        setShowInputDebug((prev) => !prev);
       }
       if (e.key === "?" || e.key === "F1") {
         e.preventDefault();
@@ -1125,6 +1140,19 @@ export const GameWindow: React.FC = () => {
       {isNative && showFps && (
         <div className="absolute top-2 left-2 z-40 px-2 py-1 bg-black/60 rounded text-xs font-mono text-green-400 pointer-events-none select-none">
           {fps} FPS{rendererRef.current?.isHdrActive ? " · HDR" : ""}
+        </div>
+      )}
+
+      {/* Input debug overlay, below the FPS counter and the top bar */}
+      {isNative && showInputDebug && (
+        <div className="pointer-events-none absolute top-12 left-2 z-40">
+          <InputDebugPanel
+            system={game.system}
+            coreId={coreId}
+            isPaused={isPaused}
+            speedMultiplier={speedMultiplier}
+            getGamepadMapping={getGamepadMapping}
+          />
         </div>
       )}
 

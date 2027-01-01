@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act } from "@testing-library/react";
 import { useGamepad } from "./useGamepad";
-import { LIBRETRO_BUTTON } from "../lib/gamepad/mappings";
+import { LIBRETRO_BUTTON, STANDARD_GAMEPAD_MAPPING } from "../lib/gamepad/mappings";
 
 type GameInputFn = (port: number, id: number, pressed: boolean) => void;
 
@@ -176,6 +176,18 @@ describe("useGamepad", () => {
     gameInput.mockClear();
     act(() => tickPolling());
     expect(gameInput).not.toHaveBeenCalled();
+  });
+
+  it("reports the mapping in use, and none for gamepads it ignores", () => {
+    mockGamepads[0] = createMockGamepad(0);
+    mockGamepads[1] = { ...createMockGamepad(1), mapping: "" };
+    mockGamepads[2] = createMockGamepad(2);
+    const { result } = renderHook(() => useGamepad({ enabled: true, gameInput }));
+
+    act(() => tickPolling());
+    expect(result.current.getMapping(0)).toBe(STANDARD_GAMEPAD_MAPPING);
+    expect(result.current.getMapping(1)).toBeNull();
+    expect(result.current.getMapping(2)).toBeNull();
   });
 
   it("maps left analog stick to d-pad when past deadzone", () => {

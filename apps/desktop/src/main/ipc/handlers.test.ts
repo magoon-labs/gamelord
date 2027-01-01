@@ -106,6 +106,7 @@ interface MockEmulatorManager {
   loadState: ReturnType<typeof vi.fn>;
   screenshot: ReturnType<typeof vi.fn>;
   setWorkerClient: ReturnType<typeof vi.fn>;
+  getActiveCoreId: ReturnType<typeof vi.fn>;
   validateBios: ReturnType<typeof vi.fn>;
   setSpeed?: ReturnType<typeof vi.fn>;
   [key: string]: unknown;
@@ -203,6 +204,7 @@ beforeEach(() => {
       loadState: vi.fn(),
       screenshot: vi.fn(),
       setWorkerClient: vi.fn(),
+      getActiveCoreId: vi.fn(() => "fceumm"),
       validateBios: vi.fn(() => ({ valid: true, missingFiles: [], biosDir: "", systemName: "" })),
     }) as unknown as MockEmulatorManager;
     return emulatorManagerInstance as unknown as EmulatorManager;
@@ -454,6 +456,7 @@ describe("IPCHandlers", () => {
         undefined,
         true,
         undefined,
+        "fceumm",
       );
       expect(result).toEqual({ success: true });
     });

@@ -30,6 +30,7 @@ const SHORTCUTS: ReadonlyArray<ShortcutMapping> = [
   { keys: ["F5"], label: "Save State" },
   { keys: ["F9"], label: "Load State" },
   { keys: ["F6"], label: "Disc Swap", multiDiscOnly: true },
+  { keys: ["F3"], label: "Input Debug" },
   { keys: ["F1", "?"], label: "Controls" },
 ];
 

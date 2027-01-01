@@ -14,6 +14,7 @@ export * from "./components/ControllerConfig";
 export * from "./components/ControlsOverlay";
 export * from "./components/CheatPanel";
 export * from "./components/DiscSwapOverlay";
+export * from "./components/InputDebugOverlay";
 export * from "./components/LaunchTransition";
 export * from "./components/CoreDownloadBanner";
 export * from "./components/UpdateNotification";

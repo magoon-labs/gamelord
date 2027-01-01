@@ -86,6 +86,7 @@ export class GameWindowManager extends EventEmitter {
     saveStatesSupported = true,
     /** Flies the cover art to the window. This window destroys it when it's done. */
     flight?: LaunchFlight | null,
+    coreId: string | null = null,
   ): BrowserWindow {
     const existingWindow = this.gameWindows.get(game.id);
     if (existingWindow && !existingWindow.isDestroyed()) {
@@ -224,6 +225,7 @@ export class GameWindowManager extends EventEmitter {
         gameWindow.webContents.send("game:mode", "native");
         gameWindow.webContents.send("game:av-info", avInfo);
         gameWindow.webContents.send("game:save-states-supported", saveStatesSupported);
+        gameWindow.webContents.send("game:core-id", coreId);
         if (discInfo) {
           gameWindow.webContents.send("game:disc-info", {
             total: discInfo.paths.length,

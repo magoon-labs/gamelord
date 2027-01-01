@@ -279,6 +279,7 @@ export class IPCHandlers {
                 : undefined,
               saveStatesSupported,
               flight,
+              this.emulatorManager.getActiveCoreId(),
             );
             unusedFlight = null;
           } else {
