@@ -18,10 +18,28 @@ export interface CustomCheat {
   enabled: boolean;
 }
 
+/**
+ * A database cheat the player switched on, saved by what it is. Its position in
+ * the list isn't saved, because database updates move cheats around.
+ */
+export interface SavedCheat {
+  /** The code in lowercase with no whitespace. */
+  code: string;
+  /** Tells apart listed cheats that share a code. */
+  description: string;
+  /** Which one it is when several share both code and description. Omitted for the first. */
+  copy?: number;
+}
+
 /** Persisted cheat state for a single game. */
 export interface GameCheatState {
-  enabledIndices: Array<number>;
+  enabledCheats: Array<SavedCheat>;
   customCheats: Array<CustomCheat>;
+  /**
+   * List positions saved by older versions. Converted to `enabledCheats` and
+   * removed the first time the game's cheat list is read and isn't empty.
+   */
+  enabledIndices?: Array<number>;
 }
 
 export interface GameSystem {

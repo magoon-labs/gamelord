@@ -82,6 +82,7 @@ export interface GamelordAPI {
   };
   cheats: {
     listForGame: (
+      gameId: string,
       systemId: string,
       romFilename: string,
     ) => Promise<{ success: boolean; cheats: Array<CheatEntry>; error?: string }>;

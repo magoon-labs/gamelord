@@ -275,7 +275,8 @@ beforeEach(() => {
   // Configure CheatPersistenceService mock constructor
   vi.mocked(CheatPersistenceService).mockImplementation(function (this: Record<string, unknown>) {
     Object.assign(this, {
-      getGameState: vi.fn().mockReturnValue({ enabledIndices: [], customCheats: [] }),
+      getGameState: vi.fn().mockReturnValue({ enabledCheats: [], customCheats: [] }),
+      getDatabaseCheats: vi.fn((_gameId: string, list: Array<unknown>) => list),
       setCheatEnabled: vi.fn(),
       addCustomCheat: vi.fn(),
       removeCustomCheat: vi.fn(),
@@ -1613,6 +1614,33 @@ describe("IPCHandlers", () => {
 
       expect(send1).toHaveBeenCalledWith("emulator:paused", undefined);
       expect(send2).toHaveBeenCalledWith("emulator:paused", undefined);
+    });
+  });
+
+  // -----------------------------------------------------------------------
+  // cheats:listForGame
+  // -----------------------------------------------------------------------
+  describe("cheats:listForGame", () => {
+    it("looks the game up by ID and returns its cheats marked on or off", async () => {
+      const database = vi.mocked(CheatDatabaseService).mock.instances[0];
+      const persistence = vi.mocked(CheatPersistenceService).mock.instances[0];
+      const listed = [{ code: "AAA", description: "Lives", enabled: false, index: 0 }];
+      const marked = [{ ...listed[0], enabled: true }];
+      libraryServiceInstance.getGame.mockReturnValue({ id: "game-1", serial: "SLUS-00551" });
+      vi.mocked(database.getCheatsForGame).mockReturnValue(listed);
+      vi.mocked(persistence.getDatabaseCheats).mockReturnValue(marked);
+
+      const result = await getHandler("cheats:listForGame")(fakeEvent, "game-1", "psx", "Game.cue");
+
+      expect(libraryServiceInstance.getGame).toHaveBeenCalledWith("game-1");
+      expect(database.getCheatsForGame).toHaveBeenCalledWith(
+        "psx",
+        "Game.cue",
+        "SLUS-00551",
+        undefined,
+      );
+      expect(persistence.getDatabaseCheats).toHaveBeenCalledWith("game-1", listed);
+      expect(result).toEqual({ success: true, cheats: marked });
     });
   });
 
