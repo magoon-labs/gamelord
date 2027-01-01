@@ -16,6 +16,7 @@ export * from "./components/CheatPanel";
 export * from "./components/DiscSwapOverlay";
 export * from "./components/LaunchTransition";
 export * from "./components/CoreDownloadBanner";
+export * from "./components/HdrCapabilityList";
 export * from "./components/UpdateNotification";
 export * from "./components/GameCard";
 export * from "./components/CommandPalette";
