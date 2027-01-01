@@ -8,6 +8,8 @@ import { decodePng } from "./png-test-helpers";
 const CORE_FPS = 60.0988;
 const REFRESH_MS = 1000 / 60;
 const SAMPLES_PER_FRAME = 4;
+/** What a trip through the event loop costs when the worker doesn't sleep. */
+const IMMEDIATE_MS = 0.05;
 
 /**
  * Virtual time. Reading the clock costs a little, so spin-waits end, and
@@ -39,6 +41,8 @@ class FakeCore {
   static latest: FakeCore;
   frames = 0;
   runCostMs = 0.5;
+  /** Overrides `runCostMs` with a cost for each frame, counted from 1. */
+  runCost: ((frame: number) => number) | null = null;
   private queuedSamples = 0;
   private hasFrame = false;
 
@@ -50,7 +54,7 @@ class FakeCore {
     this.frames++;
     this.queuedSamples += SAMPLES_PER_FRAME;
     this.hasFrame = true;
-    clock.now += this.runCostMs;
+    clock.now += this.runCost?.(this.frames) ?? this.runCostMs;
   }
   getVideoFrame() {
     if (!this.hasFrame) {
@@ -70,6 +74,8 @@ class FakeCore {
   loadCore = () => true;
   loadGame = () => true;
   getLogMessages = () => [];
+  getMemoryData = () => null;
+  destroy = () => undefined;
   getDiscLabel = () => null;
   setSystemDirectory = () => undefined;
   setSaveDirectory = () => undefined;
@@ -97,9 +103,16 @@ describe("core worker", () => {
       timers.push({ id, at: clock.now + Math.max(1, ms) + TIMER_LATENESS_MS, callback });
       return id;
     });
-    vi.stubGlobal("clearTimeout", (id: number) => {
-      timers = timers.filter((timer) => timer.id !== id);
+    vi.stubGlobal("setImmediate", (callback: () => void) => {
+      const id = nextTimerId++;
+      timers.push({ id, at: clock.now + IMMEDIATE_MS, callback });
+      return id;
     });
+    const cancel = (id: number) => {
+      timers = timers.filter((timer) => timer.id !== id);
+    };
+    vi.stubGlobal("clearTimeout", cancel);
+    vi.stubGlobal("clearImmediate", cancel);
 
     // The worker loads its addon with require(), so hand it a real module.
     const addonPath = path.join(tempDir, "addon.cjs");
@@ -229,6 +242,69 @@ describe("core worker", () => {
     // A tick or two of catch-up at most.
     expectWithin(advance(1000).coreFps, 4 * CORE_FPS, 0.06);
   });
+
+  describe("with a core too slow to sleep between frames at 1x", () => {
+    const minutes = (count: number) => count * 60_000;
+
+    it.each([14.7, 15, 16.5, 20, 40])(
+      "runs steady %s ms frames for minutes, yielding after each one",
+      (cost) => {
+        FakeCore.latest.runCostMs = cost;
+        const { coreFps, longestBlockMs } = advance(minutes(4), { display: true });
+        expectWithin(coreFps, Math.min(CORE_FPS, 1000 / cost), 0.01);
+        // One frame, and the spin before it.
+        expect(longestBlockMs).toBeLessThan(cost + 2.5);
+      },
+    );
+
+    it.each([15, 20])("pauses, resumes and changes speed with %s ms frames", (cost) => {
+      FakeCore.latest.runCostMs = cost;
+      const fps = Math.min(CORE_FPS, 1000 / cost);
+      advance(1000);
+      sendCommand({ action: "pause" });
+      expect(advance(1000).coreFps).toBe(0);
+      sendCommand({ action: "resume" });
+      expectWithin(advance(5000).coreFps, fps, 0.02);
+
+      // Each change has to replace the pending tick, not add a second loop.
+      for (const multiplier of [2, 1, 1, 1]) {
+        sendCommand({ action: "setSpeed", multiplier });
+      }
+      expect(timers).toHaveLength(1);
+      expectWithin(advance(5000).coreFps, fps, 0.02);
+    });
+
+    it("stops on shutdown", () => {
+      FakeCore.latest.runCostMs = 20;
+      advance(1000);
+      sendCommand({ action: "shutdown", requestId: "bye" });
+      expect(events).toContainEqual(expect.objectContaining({ requestId: "bye", success: true }));
+      // Only the delayed process exit is left.
+      expect(timers).toHaveLength(1);
+    });
+  });
+
+  it.each([
+    { display: false, lost: 4 },
+    // Locked, a 20 ms frame has to wait for a later refresh.
+    { display: true, lost: 7 },
+  ])(
+    "loses at most $lost frames to a short heavy run with display: $display",
+    ({ display, lost }) => {
+      FakeCore.latest.runCost = (frame) => (frame > 120 && frame <= 140 ? 20 : 0.5);
+      // Those 20 frames take 67 ms longer than they should, or 4 frames.
+      const { coreFps } = advance(5000, { display });
+      expect(coreFps * 5).toBeGreaterThanOrEqual(300 - lost);
+
+      // The lock may wait a while before trusting the core again.
+      advance(12_000, { display });
+      const after = advance(2000, { display });
+      expectWithin(after.coreFps, 60, 0.01);
+      expect(after.video.every((message) => "targetTime" in message && !!message.targetTime)).toBe(
+        display,
+      );
+    },
+  );
 
   it("idles while paused in fast-forward and resumes at the same speed", () => {
     sendCommand({ action: "setSpeed", multiplier: 4 });
