@@ -10,32 +10,35 @@ pub struct System {
     extensions: Vec<str>
     /// Folder names that mean this system, as lower-case words.
     folders: Vec<str>
+    /// Its folders on libretro's thumbnail server.
+    covers: Vec<str> = Vec.new()
     /// Files from the real console that its core can't start without.
     bios: Vec<str> = Vec.new()
     /// False while its cores need a graphics card, which the player can't give them yet.
     playable: bool = true
 }
 
-fn system(id: str, name: str, cores: str, extensions: str, folders: str) -> System {
-    System { id: id.clone(), name: name.clone(), cores: cores.split(" "), extensions: extensions.split(" "), folders: folders.split("|") }
+fn system(id: str, name: str, cores: str, extensions: str, folders: str, covers: str) -> System {
+    System { id: id.clone(), name: name.clone(), cores: cores.split(" "), extensions: extensions.split(" "), folders: folders.split("|"), covers: covers.split("|") }
 }
 
 /// In the Electron app's order.
 pub fn all() -> Vec<System> {
     [
-        system("nes", "NES", "fceumm nestopia mesen", "nes fds unf unif", "nes|famicom|nintendo entertainment system"),
-        system("snes", "SNES", "snes9x bsnes", "sfc smc swc fig", "snes|sfc|super nes|super famicom|super nintendo"),
-        system("genesis", "Genesis", "genesis_plus_gx picodrive", "md smd gen bin", "genesis|mega drive|megadrive"),
-        system("gb", "GB", "gambatte mgba", "gb sgb", "gb|game boy|gameboy"),
-        system("gbc", "GBC", "gambatte mgba", "gbc", "gbc|game boy color|gameboy color"),
-        system("gba", "GBA", "mgba vba_next", "gba agb", "gba|game boy advance|gameboy advance"),
-        System { playable: false, ..system("n64", "N64", "mupen64plus_next parallel_n64", "n64 z64 v64", "n64|nintendo 64") },
-        system("psx", "PS1", "pcsx_rearmed mednafen_psx_hw swanstation", "cue chd pbp m3u iso", "psx|ps1|playstation"),
-        System { playable: false, ..system("psp", "PSP", "ppsspp", "iso cso pbp", "psp|playstation portable") },
-        system("nds", "NDS", "desmume", "nds dsi ids", "nds|nintendo ds"),
-        System { bios: ["mpr-17933.bin", "sega_101.bin"], ..system("saturn", "Saturn", "mednafen_saturn", "cue chd ccd mdf m3u iso", "saturn") },
-        System { playable: false, ..system("gamecube", "GC", "dolphin", "gcm gcz rvz iso ciso", "gamecube|ngc") },
-        system("arcade", "Arcade", "mame", "zip 7z", "arcade|mame"),
+        system("nes", "NES", "fceumm nestopia mesen", "nes fds unf unif", "nes|famicom|nintendo entertainment system", "Nintendo - Nintendo Entertainment System|Nintendo - Family Computer Disk System"),
+        system("snes", "SNES", "snes9x bsnes", "sfc smc swc fig", "snes|sfc|super nes|super famicom|super nintendo", "Nintendo - Super Nintendo Entertainment System"),
+        system("genesis", "Genesis", "genesis_plus_gx picodrive", "md smd gen bin", "genesis|mega drive|megadrive", "Sega - Mega Drive - Genesis"),
+        system("gb", "GB", "gambatte mgba", "gb sgb", "gb|game boy|gameboy", "Nintendo - Game Boy"),
+        system("gbc", "GBC", "gambatte mgba", "gbc", "gbc|game boy color|gameboy color", "Nintendo - Game Boy Color"),
+        system("gba", "GBA", "mgba vba_next", "gba agb", "gba|game boy advance|gameboy advance", "Nintendo - Game Boy Advance"),
+        System { playable: false, ..system("n64", "N64", "mupen64plus_next parallel_n64", "n64 z64 v64", "n64|nintendo 64", "Nintendo - Nintendo 64") },
+        system("psx", "PS1", "pcsx_rearmed mednafen_psx_hw swanstation", "cue chd pbp m3u iso", "psx|ps1|playstation", "Sony - PlayStation"),
+        System { playable: false, ..system("psp", "PSP", "ppsspp", "iso cso pbp", "psp|playstation portable", "Sony - PlayStation Portable") },
+        system("nds", "NDS", "desmume", "nds dsi ids", "nds|nintendo ds", "Nintendo - Nintendo DS"),
+        System { bios: ["mpr-17933.bin", "sega_101.bin"], ..system("saturn", "Saturn", "mednafen_saturn", "cue chd ccd mdf m3u iso", "saturn", "Sega - Saturn") },
+        System { playable: false, ..system("gamecube", "GC", "dolphin", "gcm gcz rvz iso ciso", "gamecube|ngc", "Nintendo - GameCube") },
+        // The server names arcade covers by title, and these games' files are named by code.
+        System { covers: Vec.new(), ..system("arcade", "Arcade", "mame", "zip 7z", "arcade|mame", "") },
     ]
 }
 

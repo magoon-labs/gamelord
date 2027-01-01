@@ -1,0 +1,222 @@
+/// Box art from libretro's thumbnail server. The server lists the covers it has for each system, so
+/// games are matched here, by title and region, and only covers that exist are asked for.
+namespace gamelord_player.covers
+
+const SERVER: str = "https://thumbnails.libretro.com"
+/// Covers are kept no larger than this, which fills a card on a display at twice the usual scale.
+const KEPT_W: u32 = 512
+const KEPT_H: u32 = 384
+/// How long a list of covers is used before asking for a new one: 30 days.
+const LIST_AGE_NS: i64 = 2592000000000000
+
+pub enum Job {
+    /// Get the list of a system's covers.
+    List { system: str, online: bool }
+    /// Get a cover, to be shown in `w` by `h` pixels.
+    Cover { id: str, w: u32, h: u32, online: bool }
+}
+
+pub enum News {
+    Listed { system: str, listing: Listing }
+    Cover { id: str, picture: image.Image }
+    /// The server or the disk doesn't have it, or it's damaged.
+    Nothing { id: str }
+    /// The server couldn't be reached. `id` is the cover's or the system's.
+    Unreachable { id: str }
+}
+
+/// A system's covers as "FOLDER/NAME", by the key of their title.
+pub struct Listing { covers: Map<str, Vec<str>> = Map.new() }
+
+/// Letters with marks, each followed by the one without.
+const MARKS: str = "àaáaâaãaäaåaāaçcèeéeêeëeēeìiíiîiïiīiñnòoóoôoõoöoōoùuúuûuüuūuýyÿy"
+
+/// What's left of a title without the things that differ from list to list: case, punctuation,
+/// marks on letters, and articles, as in "Legend of Zelda, The".
+pub fn key(title: str) -> str {
+    let marks: Vec<u32> = Vec.new()
+    for c: u32 in MARKS.chars() { marks.push(c) }
+    let out = ""
+    let word = ""
+    for c: u32 in "${std.text.lower(title)} ".chars() {
+        let letter = c
+        if c > 127 { for i in 0..marks.len() / 2 { if marks[i * 2] == c { letter = marks[i * 2 + 1] } } }
+        if (letter >= 97 && letter <= 122) || (letter >= 48 && letter <= 57) || letter > 127 {
+            if std.text.Char.check(letter) is .Some(kept) { word.push_char(kept) }
+        } else if letter != 39 {
+            if word != "the" && word != "a" && word != "an" && word != "and" { out.push(word) }
+            word = ""
+        }
+    }
+    out
+}
+
+const USA: u8 = 1
+const EUROPE: u8 = 2
+const JAPAN: u8 = 4
+const WORLD: u8 = 8
+
+/// The regions in a name's notes, in any of the ways dumpers write them.
+fn regions(notes: str) -> u8 {
+    let found: u8 = 0
+    let word = ""
+    for c: u32 in "${std.text.lower(notes)} ".chars() {
+        if c >= 97 && c <= 122 {
+            if std.text.Char.check(c) is .Some(letter) { word.push_char(letter) }
+            continue
+        }
+        found = found | match word {
+            "usa" | "us" | "u" | "na" => USA
+            "europe" | "eu" | "e" => EUROPE
+            "japan" | "jp" | "j" => JAPAN
+            "world" | "w" => WORLD
+            _ => 0
+        }
+        word = ""
+    }
+    found
+}
+
+/// Reads the server's page for `folder`. Returns how many covers it lists.
+pub fn Listing.add_page(mut l: Listing, folder: str, page: str) -> u64 {
+    let count: u64 = 0
+    for part in page.split("<a href=\"") {
+        let end = part.find(".png\">") catch { std.NotFound { .. } => continue }
+        let name = ""
+        std.enc.push_percent_decode(mut name, part[0..end]) catch { std.Malformed { .. } => continue }
+        // The name becomes a file's, so it mustn't lead out of its folder.
+        if name == "" || name.contains("/") || name.starts_with(".") { continue }
+        l.add("$folder/$name")
+        count += 1
+    }
+    count
+}
+
+fn Listing.add(mut l: Listing, id: str) {
+    let (title, _) = gamelord_player.systems.split_title(gamelord_player.states.file_name(id))
+    let k = key(title)
+    let same = l.covers.lookup(k) ?? Vec.new()
+    same.push(id.clone())
+    l.covers.insert(k, same)
+}
+
+/// The cover for a game: the same name if there is one, or the same title from the nearest region.
+pub fn Listing.pick(l: Listing, title: str, notes: str) -> Option<str> {
+    let .Some(same) = l.covers.lookup(key(title)) else { return .None }
+    let wanted = regions(notes)
+    let best: Option<str> = .None
+    let least: u64 = 0
+    for id in same {
+        let name = gamelord_player.states.file_name(id)
+        let (_, its_notes) = gamelord_player.systems.split_title(name)
+        let its = regions(its_notes)
+        let far: u64 = if name == "$title $notes" { 0 } else if its & wanted != 0 { 1 } else if its & WORLD != 0 { 2 }
+            else if its & USA != 0 { 3 } else if its & EUROPE != 0 { 4 } else { 5 }
+        // Of two as near, the one with less to say is the plain release.
+        let score = far * 100000 + its_notes.len()
+        if best is .None || score < least {
+            best = .Some(id.clone())
+            least = score
+        }
+    }
+    best
+}
+
+/// Does jobs until the channel closes. `directory` is where lists and covers are kept.
+pub fn work(directory: str, jobs: std.sync.Receiver<Job>, news: std.sync.Sink<News>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed { .. } => return }
+        let _ = news.send(scope {
+            match move job {
+                .List { system, online } => list(directory, system, online, std.tasks.scope_token())
+                .Cover { id, w, h, online } => cover(directory, id, w, h, online, std.tasks.scope_token())
+            }
+        })
+    }
+}
+
+/// Where the covers of `folder` are on the server, and the one called `file` if it isn't "".
+fn address(folder: str, file: str) -> str {
+    let out = "$SERVER/"
+    std.url.encode_component(mut out, folder)
+    out.push("/Named_Boxarts/")
+    std.url.encode_component(mut out, file)
+    out
+}
+
+fn list(directory: str, system: str, online: bool, stop: std.tasks.CancelToken) -> News needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let listing = Listing {}
+    let .Some(known) = gamelord_player.systems.find(system) else { return News.Listed { system: system.clone(), listing } }
+    for folder in known.covers {
+        let file = "$directory/$folder.html"
+        let age = try { std.time.wall_ns() - std.sys.Fs.stat(file)?.modified.ns } catch { std.sys.IoError { .. } => LIST_AGE_NS }
+        if online && age >= LIST_AGE_NS { let _ = download(address(folder, ""), file, stop) }
+        // An old list is better than none.
+        let count = try { listing.add_page(folder, std.sys.Fs.read_text(file)?) } catch { std.sys.IoError { .. } | std.Malformed { .. } => 0 }
+        if count == 0 { return News.Unreachable { id: system.clone() } }
+    }
+    News.Listed { system: system.clone(), listing }
+}
+
+/// A cover from the user's disk, if `id` is a path, or else from the server.
+fn cover(directory: str, id: str, w: u32, h: u32, online: bool, stop: std.tasks.CancelToken) -> News needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let kept = if id.starts_with("/") { id.clone() } else { "$directory/$id.jpg" }
+    if read(kept) is .Some(picture) { return shown(id, picture, w, h) }
+    if id.starts_with("/") { return News.Nothing { id: id.clone() } }
+    if !online { return News.Unreachable { id: id.clone() } }
+    let (folder, name) = (std.path.parent(id) ?? "", gamelord_player.states.file_name(id))
+    let fresh = "$kept.png"
+    defer { let _ = try std.sys.Fs.remove(fresh) }
+    match download(address(folder, "$name.png"), fresh, stop) {
+        .Done => {}
+        .Missing => return News.Nothing { id: id.clone() }
+        .Failed => return News.Unreachable { id: id.clone() }
+    }
+    let .Some(whole) = read(fresh) else { return News.Nothing { id: id.clone() } }
+    let .Some(picture) = fit(whole, KEPT_W, KEPT_H) else { return News.Nothing { id: id.clone() } }
+    // If it can't be kept, it's fetched again next time.
+    let _ = keep(kept, picture)
+    shown(id, picture, w, h)
+}
+
+fn keep(path: str, picture: image.Image) -> bool needs { std.sys.Fs } {
+    try {
+        gamelord_player.files.replace(path, image.jpeg_encode(picture, 90)?)?
+        true
+    } catch { std.sys.IoError { .. } | image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => false }
+}
+
+fn shown(id: str, picture: image.Image, w: u32, h: u32) -> News {
+    match fit(picture, w, h) { .Some(small) => News.Cover { id: id.clone(), picture: small }, .None => News.Nothing { id: id.clone() } }
+}
+
+fn read(path: str) -> Option<image.Image> needs { std.sys.Fs } {
+    try { .Some(image.decode(std.sys.Fs.read(path)?.view_of(), image.Caps.default())?) } catch { std.sys.IoError { .. } | image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None }
+}
+
+/// The picture in the largest size that fits `w` by `h`, never larger than it is, on the cards' color.
+fn fit(picture: image.Image, w: u32, h: u32) -> Option<image.Image> {
+    let scale = std.num.min(std.num.min(w.to_f32() / picture.w.to_f32(), h.to_f32() / picture.h.to_f32()), 1.0)
+    let small_w = std.num.max((picture.w.to_f32() * scale).round().to_u32(), 1)
+    let small_h = std.num.max((picture.h.to_f32() * scale).round().to_u32(), 1)
+    try { .Some(image.flatten_rgba(image.resize(picture, small_w, small_h)?, 0x181B26)?) } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None }
+}
+
+enum Outcome { Done, Missing, Failed }
+
+fn download(url: str, path: str, stop: std.tasks.CancelToken) -> Outcome needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        // Half a download never has the file's own name.
+        let part = "$path.part"
+        defer { let _ = try std.sys.Fs.remove(part) }
+        let complaint = gamelord_player.loader.curl(url, part, stop) { _ => }?
+        if complaint == "" {
+            std.sys.Fs.rename(part, path)?
+            .Done
+        } else if complaint.contains("error: 404") { .Missing } else { .Failed }
+    } catch {
+        std.sys.IoError { .. } => .Failed
+        gamelord_player.loader.Problem { .. } => .Failed
+    }
+}

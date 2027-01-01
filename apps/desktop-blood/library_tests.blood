@@ -103,17 +103,77 @@ test "a folder that can't be reached keeps its games and says so until it's back
     }
 }
 
-test "covers load only for the games on screen" {
-    let s = sample(1000)
-    for i in 0..s.catalog.games.len() { s.catalog.games[i].cover = .Some("/art/$i.png") }
-    let loaded: u64 = 0
-    while s.missing_cover() is .Some(path) {
-        s.covers.insert(path, ui.ImageId.none())
-        loaded += 1
+const SECOND: u64 = 1000000000
+
+/// Everything asked for, and forgets it.
+fn asked(mut s: State, now: u64) -> Vec<gamelord_player.covers.Job> {
+    s.want_covers(now)
+    let jobs = s.cover_jobs.clone()
+    s.cover_jobs.clear()
+    jobs
+}
+
+/// Hears about the cover of each game as the window's main loop does, until nothing more is wanted.
+fn fill(mut s: State) -> u64 {
+    let count: u64 = 0
+    loop {
+        let jobs = asked(mut s, 0)
+        if jobs.is_empty() { return count }
+        for job in jobs {
+            if job is .Cover { id, .. } {
+                let picture = image.Image { w: 1, h: 1, pixels: [0, 0, 0, 0] }
+                if s.hear_cover(.Cover { id: id.clone(), picture }, 0) is .Some(_) {
+                    s.covers.insert(id.clone(), .Shown { image: ui.ImageId { raw: 1u32 }, w: 1.0, h: 1.0 })
+                    s.uploaded.push(id.clone())
+                    count += 1
+                }
+            }
+        }
     }
-    assert loaded >= s.grid().columns && loaded < 60
-    press(mut s, .ScrollTo { part: 1.0 })
-    assert s.missing_cover() is .Some(_)
+}
+
+test "covers load only for the games on screen, a few at a time, and old ones make room" {
+    let s = sample(3000)
+    for i in 0..s.catalog.games.len() { s.catalog.games[i].cover = .Some("/art/$i.png") }
+    assert asked(mut s, 0).len() == FETCHERS && asked(mut s, 0).is_empty()
+    s.covers = Map.new()
+    s.fetching = 0
+    let loaded = fill(mut s)
+    assert loaded == s.on_screen().len() && loaded < 60 && s.drop_covers().is_empty()
+    while s.uploaded.len() <= KEPT {
+        press(mut s, .Scroll { by: 700.0, smooth: false })
+        let _ = fill(mut s)
+    }
+    assert s.drop_covers().len() > 0 && s.uploaded.len() == KEPT
+    // What's on screen stayed, and what was dropped is fetched again when it's back.
+    assert asked(mut s, 0).is_empty()
+    press(mut s, .ScrollTo { part: 0.0 })
+    assert !asked(mut s, 0).is_empty()
+}
+
+test "a system's list is asked for once, and gives its games their covers" {
+    let s = sample(3)
+    press(mut s, .Show { system: "nes" })
+    let jobs = asked(mut s, 0)
+    assert jobs.len() == 1 && jobs[0] is .List { system: "nes", online: true }
+    assert asked(mut s, 0).is_empty()
+    let listing = gamelord_player.covers.Listing {}
+    let _ = listing.add_page("F", "<a href=\"Game%201%20%28Japan%29.png\">")
+    assert s.hear_cover(.Listed { system: "nes", listing }, 0) is .None
+    let covers = asked(mut s, 0)
+    assert covers.len() == 1 && covers[0] is .Cover { id: "F/Game 1 (Japan)", online: true, .. }
+}
+
+test "a cover server that can't be reached is left alone for a while, then tried again" {
+    let s = sample(3)
+    press(mut s, .Show { system: "nes" })
+    s.catalog.games[0].cover = .Some("F/a")
+    s.catalog.games[1].cover = .Some("F/b")
+    let first = asked(mut s, SECOND)
+    assert first.len() == 3
+    for id in ["F/a", "F/b", "nes"] { assert s.hear_cover(.Unreachable { id: id.clone() }, SECOND) is .None }
+    assert s.fetching == 0 && s.retry_ns == SECOND + RETRY_NS && asked(mut s, 2 * SECOND).is_empty()
+    assert asked(mut s, SECOND + RETRY_NS).len() == 3 && s.retry_ns == 0
 }
 
 test "clicking a card opens that game" {

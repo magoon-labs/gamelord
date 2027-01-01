@@ -10,7 +10,6 @@ pub struct Known {
     system_id: str
     rom_path: str
     cover_art: Option<str>
-    cover_art_aspect_ratio: Option<f64>
 }
 
 pub fn parse(text: str) -> Vec<Known> fails { std.json.Bad } { std.json.decode<Vec<Known>>(text)? }
@@ -33,9 +32,10 @@ pub struct Game {
     path: str
     /// What a search looks in: the file's whole name, in lower case.
     words: str
-    /// The cover's file, if it has one, and the cover's width over its height.
+    /// Its cover, if it has one: a file's path, or a name on the cover server.
     cover: Option<str> = .None
-    aspect: f32 = 1.0
+    /// Whether the cover server's list was searched for it.
+    searched: bool = false
 }
 
 pub struct Catalog {
@@ -55,7 +55,7 @@ pub fn gather(shelves: gamelord_player.shelves.Shelves, known: Vec<Known>, artwo
         if !taken.insert(game.rom_path.clone()) { continue }
         games.push(Game {
             title, notes, words: std.text.lower(game.title), system: game.system_id.clone(), path: game.rom_path.clone(),
-            cover: cover_path(artwork, game), aspect: (game.cover_art_aspect_ratio ?? 1.0).to_f32(),
+            cover: cover_path(artwork, game),
         })
     }
     for shelf in shelves.shelves {

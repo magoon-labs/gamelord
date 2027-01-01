@@ -33,6 +33,7 @@ Use absolute paths for one game.
 Add a folder with **+ Add folder**, which needs `zenity`. GameLord works out each game's system from its folder's name and its file extension, and only reads names, so a network drive is fine. It remembers what it found, looks again each time it opens, and keeps the games of a folder it can't reach.
 
 - **Cores** download from the libretro buildbot, with `curl`, the first time you play a system.
+- **Covers** come from [libretro's thumbnail server](https://thumbnails.libretro.com), with `curl`. GameLord downloads the server's list for each system and finds your games in it by title and region, so the server only sees requests for covers it has, and only for games you scroll to. Games the list doesn't have, mostly prototypes and translations, show their system's name.
 - **Zipped games** are unpacked first. The last 20 are kept.
 - **Saturn** needs `mpr-17933.bin` and `sega_101.bin` in `~/.local/share/gamelord-blood/bios`.
 - **N64, PSP and GameCube** games are listed but can't be played yet, because their cores draw with the GPU.
@@ -41,7 +42,7 @@ Add a folder with **+ Add folder**, which needs `zenity`. GameLord works out eac
 | --- | --- |
 | Library, cores, BIOS files | `~/.local/share/gamelord-blood` |
 | Save states and in-game saves, by system | `~/.local/state/gamelord-blood` |
-| Unpacked games | `~/.cache/gamelord-blood` |
+| Covers and unpacked games | `~/.cache/gamelord-blood` |
 
 ## Compare with the Electron app
 
@@ -57,6 +58,5 @@ Both apps open their library and play the same test game with a throwaway home f
 
 - The patches are for v0.0.26. Three of the six no longer apply cleanly to v0.0.29. Blood doesn't take outside pull requests.
 - On X11, key releases, the hidden cursor and HDR don't work.
-- Only games the Electron app knows have covers.
 - Nintendo DS games run, but there's no touch input.
-- Not built: artwork download, favorites, sorting, disc swapping, cheats, core options, multi-pass shaders and GPU-rendered cores.
+- Not built: favorites, sorting, disc swapping, cheats, core options, multi-pass shaders and GPU-rendered cores.

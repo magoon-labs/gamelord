@@ -1,0 +1,93 @@
+namespace gamelord_player.covers
+
+/// A page as the server writes it.
+fn page(names: Vec<str>) -> str {
+    let out = "<html>\n<a href=\"../\">../</a>\n"
+    for name in names {
+        out.push("<a href=\"")
+        std.url.encode_component(mut out, name)
+        out.push(".png\">$name.p..&gt;</a>  28-Dec-2026 14:34  665189\n")
+    }
+    out
+}
+
+fn listing(names: Vec<str>) -> Listing {
+    let l = Listing {}
+    let _ = l.add_page("Nintendo - SNES", page(names))
+    l
+}
+
+fn picked(names: Vec<str>, game: str) -> str {
+    let (title, notes) = gamelord_player.systems.split_title(game)
+    gamelord_player.states.file_name(listing(names).pick(title, notes) ?? "none")
+}
+
+test "titles match however a list writes them" {
+    for (one, other) in [
+        ("Ren & Stimpy Show, The - Veediots!", "The Ren _ Stimpy Show - Veediots!"),
+        ("Pokémon Snap", "Pokemon Snap"), ("North & South", "North and South"), ("Bug's Life, A", "A Bugs Life"), ("F-ZERO", "F-Zero"),
+    ] { assert key(one) == key(other) }
+    for (one, other) in [("Breath of Fire", "Breath of Fire II"), ("Sonic 3", "Sonic 2"), ("ドラゴン", "マリオ"), ("Anthem", "Them")] { assert key(one) != key(other) }
+}
+
+test "a game gets the cover of its own region, then of the nearest" {
+    let all: Vec<str> = ["Chrono Trigger (Japan)", "Chrono Trigger (USA) (Beta)", "Chrono Trigger (USA)", "Chrono Trigger (Europe)"]
+    assert picked(all, "Chrono Trigger (NA)") == "Chrono Trigger (USA)"
+    assert picked(all, "Chrono Trigger (USA) (Beta)") == "Chrono Trigger (USA) (Beta)"
+    assert picked(all, "Chrono Trigger (J) [!]") == "Chrono Trigger (Japan)"
+    assert picked(all, "Chrono Trigger (EU, Rev 1)") == "Chrono Trigger (Europe)"
+    assert picked(all, "Chrono Trigger") == "Chrono Trigger (USA)"
+    assert picked(["Mercs (Japan)", "Mercs (World) (En,Ja)"], "Mercs (NA)") == "Mercs (World) (En,Ja)"
+    assert picked(["Mercs (Japan)"], "Mercs (NA)") == "Mercs (Japan)"
+    assert picked(all, "Chrono Cross (USA)") == "none"
+}
+
+test "a page that isn't a list has no covers, and names can't lead out of their folder" {
+    let l = Listing {}
+    assert l.add_page("F", "") == 0 && l.add_page("F", "<html>Sign in to this Wi-Fi") == 0
+    assert l.add_page("F", "<a href=\"..%2F..%2Fx.png\"><a href=\".hidden.png\"><a href=\"%zz.png\"><a href=\".png\">") == 0
+    assert l.add_page("F", page(["100% (World)", "Q&A [b] (USA)"])) == 2
+}
+
+fn root(name: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let folder = "${std.sys.Env.var("GAMELORD_TEST_ROMS") ?? "."}/covers-$name"
+    std.sys.Fs.make_dir_all(folder)?
+    folder
+}
+
+fn get(directory: str, id: str, online: bool) -> str needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let answer = scope { cover(directory, id, 100, 50, online, std.tasks.scope_token()) }
+    match answer {
+        .Cover { picture, .. } => "${picture.w}x${picture.h}"
+        .Nothing { .. } => "nothing"
+        .Unreachable { .. } => "unreachable"
+        .Listed { .. } => "?"
+    }
+}
+
+test "covers on the disk are shown without the server, in the size asked for" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = root("disk")?
+        let tall = image.Image { w: 60, h: 200, pixels: Vec.filled(60 * 200 * 4, 255u8) }
+        std.sys.Fs.write("$root/own.png", image.png.encode(tall)?)?
+        std.sys.Fs.write("$root/broken.png", [1, 2, 3])?
+        std.sys.Fs.make_dir_all("$root/NES")?
+        std.sys.Fs.write("$root/NES/Kept (USA).jpg", image.jpeg_encode(tall, 90)?)?
+        assert get(root, "$root/own.png", false) == "15x50"
+        assert get(root, "$root/broken.png", true) == "nothing" && get(root, "$root/gone.png", true) == "nothing"
+        assert get(root, "NES/Kept (USA)", false) == "15x50"
+        assert get(root, "NES/Other (USA)", false) == "unreachable"
+    }
+}
+
+test "a list is kept, and used however old when the server is away" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = root("list")?
+        let none = scope { list(root, "snes", false, std.tasks.scope_token()) }
+        assert none is .Unreachable { .. }
+        std.sys.Fs.write("$root/Nintendo - Super Nintendo Entertainment System.html", std.bytes.of_str(page(["Chrono Trigger (USA)"])))?
+        let old = scope { list(root, "snes", false, std.tasks.scope_token()) }
+        let id: Option<str> = match old { .Listed { listing, .. } => listing.pick("Chrono Trigger", "(NA)"), _ => .None }
+        assert id == .Some("Nintendo - Super Nintendo Entertainment System/Chrono Trigger (USA)")
+    }
+}

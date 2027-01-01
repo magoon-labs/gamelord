@@ -18,12 +18,34 @@ pub enum Msg {
     Tick
 }
 
+/// How far getting a cover is.
+pub enum Cover {
+    Asked
+    /// There isn't one to show.
+    Nothing
+    /// The server couldn't be reached. Asked for again later.
+    Later
+    Shown { image: ui.ImageId, w: f32, h: f32 }
+}
+
 pub struct State {
     systems: Vec<gamelord_player.systems.System> = gamelord_player.systems.all()
     shelves: gamelord_player.shelves.Shelves = gamelord_player.shelves.Shelves {}
     catalog: gamelord_player.catalog.Catalog = gamelord_player.catalog.Catalog {}
-    /// Uploaded covers by file; none for one that can't be read.
-    covers: Map<str, ui.ImageId> = Map.new()
+    /// Every cover asked for, by its name in the catalog.
+    covers: Map<str, Cover> = Map.new()
+    /// Those that are uploaded, oldest first.
+    uploaded: Vec<str> = Vec.new()
+    /// How many covers are being fetched.
+    fetching: u64 = 0
+    /// The cover server's lists by system, and the systems whose list was asked for.
+    listings: Map<str, gamelord_player.covers.Listing> = Map.new()
+    listed: Set<str> = Set.new()
+    /// When to try the cover server again, if it couldn't be reached. 0 if it could.
+    retry_ns: u64 = 0
+    /// Display pixels to a point.
+    scale: f32 = 1.0
+    cover_jobs: Vec<gamelord_player.covers.Job> = Vec.new()
     system: str = ""
     search: str = ""
     /// How far down the grid is, in points.
@@ -55,6 +77,13 @@ const CARD: f32 = 184.0
 const CAPTION: f32 = 76.0
 /// How much further a wheel's step goes than Blood makes it, which is less than half a card.
 const WHEEL: f32 = 2.5
+/// How many covers are fetched at once, each by a worker of its own. Few, so that a fast scroll
+/// doesn't leave a long queue of covers nobody is looking at.
+const FETCHERS: u64 = 6
+/// How many uploaded covers to keep, besides the ones on screen.
+const KEPT: u64 = 300
+/// How long to leave the cover server alone when it can't be reached.
+const RETRY_NS: u64 = 30000000000
 
 /// How the grid lies in the window.
 @derive(Copy)
@@ -157,6 +186,10 @@ fn sidebar(s: State, mut v: ui.View<Msg>) {
                 let style = v.style(ui.Style { color: .Some(ink(0.45)), font: ui.Font.sized(12.0, ui.FACE_REGULAR), pad: ui.Insets.xy(10.0, 4.0), fade_enter: true })
                 v.text("scanning", "Looking for new games…", style)
             }
+            if s.retry_ns != 0 {
+                let style = v.style(ui.Style { color: .Some(ink(0.45)), font: ui.Font.sized(12.0, ui.FACE_REGULAR), pad: ui.Insets.xy(10.0, 4.0), fade_enter: true })
+                v.text("offline", "Can't reach the cover server. Trying again soon.", style)
+            }
         }
     }
 }
@@ -177,14 +210,16 @@ fn card(s: State, mut v: ui.View<Msg>, game: gamelord_player.catalog.Game, index
     let frame = v.style(ui.Style { bg: .Some(RAISED), hover_bg: .Some(CHOSEN), radius: 8.0, clip_children: true })
     v.col("card-$index", ui.Box { w: .Fixed { pt: g.card }, h: .Fixed { pt: g.row - GAP }, style: frame }) { mut v =>
         v.on_click(Msg.Play { game: index })
-        let cover = match game.cover { .Some(path) => s.covers.lookup(path) ?? ui.ImageId.none(), .None => ui.ImageId.none() }
+        let (cover, size) = match s.cover_of(game) {
+            // The whole cover, as large as fits.
+            .Some(.Shown { image, w, h }) => { let fit = std.num.min(g.card / w, height / h); (image, ui.Size { w: w * fit, h: h * fit }) }
+            _ => (ui.ImageId.none(), ui.Size { w: 0.0, h: 0.0 })
+        }
         let backing = v.style(ui.Style { bg: .Some(if cover.is_none() { tint(game.system) } else { ink(0.0) }) })
         v.col("art", ui.Box { w: .Fixed { pt: g.card }, h: .Fixed { pt: height }, align: .Center, justify: .Center, style: backing }) { mut v =>
             if cover.is_none() {
                 words(mut v, "system", s.name_of(game.system, ""), 26.0, ui.FACE_BOLD, 0.22)
             } else {
-                // The whole cover, as large as fits.
-                let size = if g.card > height * game.aspect { ui.Size { w: height * game.aspect, h: height } } else { ui.Size { w: g.card, h: g.card / game.aspect } }
                 let fade = v.style(ui.Style { fade_enter: true })
                 v.image_styled("cover", size, cover, fade)
             }
@@ -386,14 +421,88 @@ fn paths() -> Paths needs { std.sys.Env } {
     }
 }
 
-/// The first cover on screen that isn't loaded yet.
-fn State.missing_cover(s: State) -> Option<str> {
+fn State.cover_of(s: State, game: gamelord_player.catalog.Game) -> Option<Cover> {
+    match game.cover { .Some(id) => s.covers.lookup(id), .None => .None }
+}
+
+/// The games on screen, as places in the catalog.
+fn State.on_screen(s: State) -> Vec<u64> {
     let g = s.grid()
     let (first, end) = g.shown(s.offset)
-    for i in first * g.columns..std.num.min(end * g.columns, s.catalog.visible.len()) {
-        if s.catalog.games[s.catalog.visible[i]].cover is .Some(path) { if !s.covers.contains(path) { return .Some(path.clone()) } }
+    [s.catalog.visible[i] for i in first * g.columns..std.num.min(end * g.columns, s.catalog.visible.len())]
+}
+
+/// Asks for what the cards on screen still need to show their covers.
+fn State.want_covers(mut s: State, now: u64) {
+    if s.retry_ns != 0 && now >= s.retry_ns {
+        s.retry_ns = 0
+        for id in s.covers.keys() { if s.covers.lookup(id) is .Some(.Later) { s.covers.remove(id) } }
+        s.listed = Set.new()
+        for system in s.listings.keys() { s.listed.insert(system.clone()) }
     }
-    .None
+    let online = s.retry_ns == 0
+    let g = s.grid()
+    for i in s.on_screen() {
+        let system = s.catalog.games[i].system.clone()
+        if s.catalog.games[i].cover is .None && !s.catalog.games[i].searched {
+            if s.listings.get_view(system) is .Some(listing) {
+                let found = listing.pick(s.catalog.games[i].title, s.catalog.games[i].notes)
+                s.catalog.games[i].cover = found
+                s.catalog.games[i].searched = true
+            } else if s.listed.insert(system.clone()) { s.cover_jobs.push(.List { system, online }) }
+        }
+        let .Some(id) = s.catalog.games[i].cover else { continue }
+        if s.fetching >= FETCHERS || s.covers.contains(id) { continue }
+        s.covers.insert(id.clone(), .Asked)
+        s.fetching += 1
+        s.cover_jobs.push(.Cover { id: id.clone(), w: (g.card * s.scale).round().to_u32(), h: (g.art * s.scale).round().to_u32(), online })
+    }
+}
+
+/// Takes in news about covers. Returns a picture to upload, if that's what it is.
+fn State.hear_cover(mut s: State, move item: gamelord_player.covers.News, now: u64) -> Option<(str, image.Image)> {
+    match move item {
+        .Listed { system, listing } => {
+            s.listings.insert(system, listing)
+            .None
+        }
+        .Cover { id, picture } => {
+            s.fetching -= 1
+            .Some((id, picture))
+        }
+        .Nothing { id } => {
+            s.fetching -= 1
+            s.covers.insert(id, .Nothing)
+            .None
+        }
+        .Unreachable { id } => {
+            if s.retry_ns == 0 { s.retry_ns = now + RETRY_NS }
+            // Either a cover's "FOLDER/NAME" or a system, whose list is asked for again after a while.
+            if id.contains("/") {
+                s.fetching -= 1
+                s.covers.insert(id, .Later)
+            }
+            .None
+        }
+    }
+}
+
+/// The uploaded covers there's no more room for, which are forgotten: the oldest that aren't on screen.
+fn State.drop_covers(mut s: State) -> Vec<ui.ImageId> {
+    let dropped: Vec<ui.ImageId> = Vec.new()
+    if s.uploaded.len() <= KEPT { return dropped }
+    let needed: Set<str> = Set.new()
+    for i in s.on_screen() { if s.catalog.games[i].cover is .Some(id) { needed.insert(id.clone()) } }
+    let kept: Vec<str> = Vec.new()
+    for at in 0..s.uploaded.len() {
+        let id = s.uploaded[at].clone()
+        if dropped.len() + KEPT < s.uploaded.len() && !needed.contains(id) {
+            if s.covers.lookup(id) is .Some(.Shown { image, .. }) { dropped.push(image) }
+            s.covers.remove(id)
+        } else { kept.push(id) }
+    }
+    s.uploaded = kept
+    dropped
 }
 
 /// Takes in what the loader says. Returns whether the games changed.
@@ -441,7 +550,7 @@ fn State.hear(mut s: State, mut progress: gamelord_player.shelves.Progress, move
 }
 
 /// Opens the library window and runs until it closes.
-pub fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost } {
+pub fn run() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost } {
     let paths = paths()
     let file = "${paths.data}/library.json"
     let (known, problem) = read_known("${paths.electron}/library.json")
@@ -454,27 +563,39 @@ pub fn run() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Std
     let places = gamelord_player.loader.Places { cores: "${paths.data}/cores", other_cores: "${paths.electron}/cores", games: "${paths.cache}/games", bios: "${paths.data}/bios" }
     let jobs: std.sync.Channel<gamelord_player.loader.Job> = std.sync.Channel.new(0)
     let news: std.sync.Channel<gamelord_player.loader.News> = std.sync.Channel.new(0)
+    let cover_jobs: std.sync.Channel<gamelord_player.covers.Job> = std.sync.Channel.new(0)
+    let cover_news: std.sync.Channel<gamelord_player.covers.News> = std.sync.Channel.new(0)
     scope {
         // A scan, a folder dialog and a game can be under way at once.
         let first = fork { jobs.with_receiver { r => let sink = news.sink(); gamelord_player.loader.work(places, r, sink); sink.release() } }
         let second = fork { jobs.with_receiver { r => let sink = news.sink(); gamelord_player.loader.work(places, r, sink); sink.release() } }
         let third = fork { jobs.with_receiver { r => let sink = news.sink(); gamelord_player.loader.work(places, r, sink); sink.release() } }
-        show(mut state, known, paths, file, jobs, news)
+        let fetchers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        for _ in 0..FETCHERS {
+            fetchers.push_linear(fork { cover_jobs.with_receiver { r => let sink = cover_news.sink(); gamelord_player.covers.work("${paths.cache}/covers", r, sink); sink.release() } })
+        }
+        show(mut state, known, paths, file, jobs, news, cover_jobs, cover_news)
         jobs.close()
         news.close()
+        cover_jobs.close()
+        cover_news.close()
         std.tasks.scope_token().cancel()
         let _ = std.tasks.Task.join(move first)
         let _ = std.tasks.Task.join(move second)
         let _ = std.tasks.Task.join(move third)
+        for fetcher in move fetchers { let _ = std.tasks.Task.join(move fetcher) }
     }
     jobs.release()
     news.release()
+    cover_jobs.release()
+    cover_news.release()
     0
 }
 
 fn show(
     mut state: State, known: Vec<gamelord_player.catalog.Known>, paths: Paths, file: str,
     jobs: std.sync.Channel<gamelord_player.loader.Job>, news: std.sync.Channel<gamelord_player.loader.News>,
+    cover_jobs: std.sync.Channel<gamelord_player.covers.Job>, cover_news: std.sync.Channel<gamelord_player.covers.News>,
 ) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
     let artwork = "${paths.electron}/artwork"
     state.catalog = gamelord_player.catalog.gather(state.shelves, known, artwork)
@@ -487,13 +608,17 @@ fn show(
         { s, mut shell =>
             shell.window(ui.app.MAIN, "GameLord", 1280.0, 800.0)
             // Keeps turns coming while there's something to wait for.
-            if s.missing_cover() is .Some(_) { shell.at("covers", 0, Msg.Tick) }
+            if s.fetching > 0 || s.listed.len() > s.listings.len() { shell.every("covers", std.time.millis(16), Msg.Tick) }
+            if s.retry_ns != 0 { shell.at("retry", s.retry_ns, Msg.Tick) }
             if !s.scans.is_empty() || s.picking || s.doing != "" { shell.every("news", std.time.millis(100), Msg.Tick) }
         },
         { _id, s, mut v => draw(s, mut v) },
         { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) },
     ) {
-        if runner.window(ui.app.MAIN) is .Some(window) { state.window = ui.Size { w: window.w, h: window.h } }
+        if runner.window(ui.app.MAIN) is .Some(window) {
+            state.window = ui.Size { w: window.w, h: window.h }
+            state.scale = window.scale
+        }
         if !state.scans.is_empty() && state.scans[0] != progress.root {
             progress = gamelord_player.shelves.Progress { root: state.scans[0].clone() }
             state.jobs.push(.Scan { root: state.scans[0].clone() })
@@ -515,21 +640,22 @@ fn show(
             state.unsaved = false
             try { state.shelves.save(file)? } catch { std.sys.IoError { .. } => state.problem = "Your library couldn't be saved to $file. Is the disk full?" }
         }
-        // One cover per turn, so that many of them never hold the window up.
-        if state.missing_cover() is .Some(path) {
-            let cover = ui.ImageId.none()
-            try {
-                let picture = image.decode(std.sys.Fs.read(path)?.view_of(), image.Caps.default())?
-                let _ = runner.with_window(ui.app.MAIN) { mut window =>
-                    cover = window.replace_image(ui.ImageId.none(), picture.pixels.view_of(), picture.w.to_u64(), picture.h.to_u64())
-                }
-            } catch {
-                // Its card looks like one without a cover.
-                _ => std.sys.Stdio.eprintln("warning: couldn't read the cover $path")
-            }
-            state.covers.insert(path, cover)
+        let now = runner.now_ns()
+        while cover_news.try_recv() is .Ok(item) {
             heard = true
+            if state.hear_cover(move item, now) is .Some((id, picture)) {
+                let (w, h) = (picture.w, picture.h)
+                let _ = runner.with_window(ui.app.MAIN) { mut window =>
+                    let image = window.upload_image(picture.pixels.view_of(), w.to_u64(), h.to_u64())
+                    state.covers.insert(id.clone(), .Shown { image, w: w.to_f32(), h: h.to_f32() })
+                    state.uploaded.push(id)
+                }
+            }
         }
+        for image in state.drop_covers() { let _ = runner.with_window(ui.app.MAIN) { mut window => window.release_image(image) } }
+        state.want_covers(now)
+        for job in state.cover_jobs { let _ = cover_jobs.send(job.clone()) }
+        state.cover_jobs.clear()
         if heard || changed { runner.invalidate(ui.app.MAIN) }
     }
 }

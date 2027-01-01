@@ -108,9 +108,16 @@ fn download_core(directory: str, system: gamelord_player.systems.System, news: s
 
 /// Downloads `url` to `path`, and reports how far it is a few times a second.
 fn fetch(url: str, path: str, what: str, stop: std.tasks.CancelToken, progress: |str| -> ()) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    let complaint = curl(url, path, stop, progress)?
+    if complaint != "" { fail Problem { message: "Couldn't download $what. Check your internet connection and try again. ($complaint)" } }
+}
+
+/// Runs curl to get `url` into `path`, and reports the megabytes so far a few times a second.
+/// Returns what curl complained about, or "".
+pub fn curl(url: str, path: str, stop: std.tasks.CancelToken, progress: |str| -> ()) -> str needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
     let command = std.sys.command("curl")
     // Gives up on a connection that says nothing for 30 seconds.
-    for argument in ["--silent", "--show-error", "--fail", "--location", "--proto", "=https", "--connect-timeout", "15", "--speed-limit", "1", "--speed-time", "30", "--output", path.clone(), url.clone()] {
+    for argument in ["--silent", "--show-error", "--fail", "--location", "--compressed", "--proto", "=https", "--connect-timeout", "15", "--speed-limit", "1", "--speed-time", "30", "--output", path.clone(), url.clone()] {
         std.sys.arg(mut command, argument)
     }
     try {
@@ -124,11 +131,9 @@ fn fetch(url: str, path: str, what: str, stop: std.tasks.CancelToken, progress: 
             if size > 0 { progress("${size / 1000000}.${size / 100000 % 10}") }
         }
         let output = child.close()?
-        if output.status != (std.sys.Exit.Code { code: 0 }) {
-            fail Problem { message: "Couldn't download $what. Check your internet connection and try again. (${output.stderr.trim()})" }
-        }
+        if output.status == (std.sys.Exit.Code { code: 0 }) { "" } else if output.stderr.trim() == "" { "curl stopped" } else { output.stderr.trim().clone() }
     } catch {
-        std.sys.IoError { .. } => fail Problem { message: "Couldn't download $what: the program curl isn't installed." }
+        std.sys.IoError { .. } => fail Problem { message: "Couldn't download anything: the program curl isn't installed." }
         Problem { message } => fail Problem { message }
     }
 }
