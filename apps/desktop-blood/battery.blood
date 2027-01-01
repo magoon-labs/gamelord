@@ -33,7 +33,7 @@ pub fn Battery.store(mut b: Battery) -> gamelord_player.overlay.Notice needs { s
     let .Some(bytes) = gamelord_player.host.battery() else { return .None }
     if bytes == b.stored { return .None }
     try {
-        write(b.directory, bytes)?
+        gamelord_player.files.replace(file(b.directory), bytes)?
         b.stored = bytes
         b.failing = false
         .None
@@ -44,12 +44,4 @@ pub fn Battery.store(mut b: Battery) -> gamelord_player.overlay.Notice needs { s
             if first { .BatteryFailed } else { .None }
         }
     }
-}
-
-/// Replaces the file in one step, so a crash leaves the old save or the new one.
-fn write(directory: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let path = file(directory)
-    std.sys.Fs.make_dir_all(directory)?
-    std.sys.Fs.write("$path.new", bytes)?
-    std.sys.Fs.rename("$path.new", path)?
 }

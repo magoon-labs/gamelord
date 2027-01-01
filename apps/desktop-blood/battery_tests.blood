@@ -1,20 +1,21 @@
 namespace gamelord_player.battery
 
-/// Starts the test core with a battery, whose first byte counts frames from 0xff.
-fn play(contents: str) -> str needs { std.sys.Env, std.sys.Fs, std.Unsafe, gamelord_player.host.Libretro } fails { gamelord_player.host.CoreError, std.sys.IoError } {
+/// Starts the test core with a battery, whose first byte counts frames from 0xff. Tests run side by
+/// side, so each has a ROM of its own, and its folder is named after it.
+fn play(name: str, contents: str) -> str needs { std.sys.Env, std.sys.Fs, std.Unsafe, gamelord_player.host.Libretro } fails { gamelord_player.host.CoreError, std.sys.IoError } {
     let directory = std.sys.Env.var("GAMELORD_TEST_ROMS") ?? "."
-    let rom = "$directory/battery.test"
+    let rom = "$directory/battery-$name.test"
     std.sys.Fs.write(rom, std.bytes.of_str(contents))?
     let core_path = std.sys.Env.var("GAMELORD_TEST_CORE") ?? ""
     gamelord_player.host.start(gamelord_player.host.Launch { core_path, rom_path: rom })?
-    directory
+    "$directory/$name"
 }
 
 fn first_byte() -> u8 needs { std.Unsafe, gamelord_player.host.Libretro } { (gamelord_player.host.battery() ?? [0])[0] }
 
 test "an unreadable save is reported and never replaced" {
     provide { std.sys.Host, std.Unsafe } { provide { gamelord_player.host.Libretro } {
-        let directory = "${play("1B")?}/unreadable"
+        let directory = play("unreadable", "1B")?
         defer gamelord_player.host.close()
         // A folder can't be read as a file.
         std.sys.Fs.make_dir_all(file(directory))?
@@ -28,7 +29,7 @@ test "an unreadable save is reported and never replaced" {
 
 test "a save that can't be written is reported once, and written as soon as it can be" {
     provide { std.sys.Host, std.Unsafe } { provide { gamelord_player.host.Libretro } {
-        let directory = "${play("1B")?}/blocked"
+        let directory = play("blocked", "1B")?
         defer gamelord_player.host.close()
         // A folder in the way of the new file.
         std.sys.Fs.make_dir_all("${file(directory)}.new")?
@@ -44,7 +45,7 @@ test "a save that can't be written is reported once, and written as soon as it c
 
 test "a game without a battery leaves no file" {
     provide { std.sys.Host, std.Unsafe } { provide { gamelord_player.host.Libretro } {
-        let directory = "${play("1")?}/none"
+        let directory = play("none", "1")?
         defer gamelord_player.host.close()
         let (battery, notice) = open(directory)
         gamelord_player.host.run()
@@ -54,7 +55,7 @@ test "a game without a battery leaves no file" {
 
 test "nothing is written until the game changes its save" {
     provide { std.sys.Host, std.Unsafe } { provide { gamelord_player.host.Libretro } {
-        let directory = "${play("1B")?}/unchanged"
+        let directory = play("unchanged", "1B")?
         defer gamelord_player.host.close()
         let (battery, _) = open(directory)
         assert battery.store() == .None && !std.sys.Fs.exists(file(directory))?
@@ -65,12 +66,12 @@ test "nothing is written until the game changes its save" {
 
 test "a save is back after the game was closed" {
     provide { std.sys.Host, std.Unsafe } { provide { gamelord_player.host.Libretro } {
-        let directory = "${play("1B")?}/kept"
+        let directory = play("kept", "1B")?
         let (battery, _) = open(directory)
         for _ in 0..5 { gamelord_player.host.run() }
         assert first_byte() == 4 && battery.store() == .None
         gamelord_player.host.close()
-        let _ = play("1B")?
+        let _ = play("kept", "1B")?
         defer gamelord_player.host.close()
         assert first_byte() == 255
         let (_, notice) = open(directory)
@@ -80,7 +81,7 @@ test "a save is back after the game was closed" {
 
 test "a save of another size fills what it can" {
     provide { std.sys.Host, std.Unsafe } { provide { gamelord_player.host.Libretro } {
-        let directory = "${play("1B")?}/sizes"
+        let directory = play("sizes", "1B")?
         defer gamelord_player.host.close()
         std.sys.Fs.make_dir_all(directory)?
         std.sys.Fs.write(file(directory), [7, 8])?

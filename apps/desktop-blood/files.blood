@@ -1,0 +1,10 @@
+/// Writing files safely.
+namespace gamelord_player.files
+
+/// Writes the whole file in one step, so a crash leaves the old one or the new one.
+pub fn replace(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent = std.path.parent(path) ?? "."
+    std.sys.Fs.make_dir_all(parent)?
+    std.sys.Fs.write("$path.new", bytes)?
+    std.sys.Fs.rename("$path.new", path)?
+}
