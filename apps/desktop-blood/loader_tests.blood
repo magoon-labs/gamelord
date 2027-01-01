@@ -130,3 +130,12 @@ test "jobs are done side by side, and stop when the list closes" {
         news.release()
     }
 }
+
+test "a picked folder has a name, whether or not the dialog ends it in a slash" {
+    for output in ["/Volumes/Games/SNES/\n", "/Volumes/Games/SNES\n"] {
+        assert picked_path(output) == "/Volumes/Games/SNES"
+        assert gamelord_player.states.file_name(picked_path(output)) == "SNES"
+    }
+    assert picked_path("/\n") == "/"
+    assert picked_path("") == ""
+}

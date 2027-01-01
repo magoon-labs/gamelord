@@ -206,6 +206,12 @@ fn make_room(directory: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     for i in 0..games.len() { if i + KEPT <= games.len() { std.sys.Fs.remove_tree(games[i].1)? } }
 }
 
+/// The folder a dialog printed. macOS ends it in a slash, which would leave the folder without a name.
+fn picked_path(output: str) -> str {
+    let path = output.trim()
+    if path.len() > 1 && path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() }
+}
+
 /// Asks for a folder in the desktop's own dialog. "" if the user closes it.
 fn pick_folder() -> str needs { std.sys.Process } fails { Problem } {
     let mac = std.os.target() is .MacOs
@@ -214,7 +220,7 @@ fn pick_folder() -> str needs { std.sys.Process } fails { Problem } {
     for argument in arguments { std.sys.arg(mut command, argument) }
     try {
         let output = std.sys.Process.run_status(command)?
-        if output.status == (std.sys.Exit.Code { code: 0 }) { output.stdout.trim().clone() } else { "" }
+        if output.status == (std.sys.Exit.Code { code: 0 }) { picked_path(output.stdout) } else { "" }
     } catch {
         std.sys.IoError { .. } => fail Problem { message: "Choosing a folder needs the program zenity, which isn't installed." }
     }
