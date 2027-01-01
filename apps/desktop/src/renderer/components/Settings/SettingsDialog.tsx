@@ -75,7 +75,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-2xl p-0 gap-0 overflow-hidden" hideCloseButton>
-        <div className="flex h-[480px]">
+        <div className="flex h-[480px] min-w-0">
           {/* Sidebar */}
           <nav className="w-44 shrink-0 border-r bg-muted/30 p-3 flex flex-col gap-1">
             <DialogTitle className="px-2 pb-2 text-sm font-semibold text-muted-foreground">
