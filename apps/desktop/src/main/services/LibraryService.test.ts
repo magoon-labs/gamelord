@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, afterEach, beforeEach, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -1197,6 +1197,89 @@ describe("LibraryService", () => {
 
       fs.unlinkSync(romPath);
       fs.unlinkSync(romPath2);
+    });
+
+    describe("overlapping saves", () => {
+      const libraryFile = () => path.join(USER_DATA_DIR, "library.json");
+      const savedTitles = (): Array<string> =>
+        JSON.parse(fs.readFileSync(libraryFile(), "utf8")).map((game: Game) => game.title);
+
+      /** A service whose library holds "Game A" and "Game B", both already on disk. */
+      async function createServiceWithTwoGames(): Promise<LibraryService> {
+        const games = ["a", "b"].map((name) => ({
+          id: sha256String(name),
+          romHashes: { crc32: "00000000", md5: "b".repeat(32), sha1: "a".repeat(40) },
+          romPath: `/test/${name}.nes`,
+          system: "Nintendo Entertainment System",
+          systemId: "nes",
+          title: `Game ${name.toUpperCase()}`,
+        }));
+        fs.writeFileSync(libraryFile(), JSON.stringify(games));
+        return createService();
+      }
+
+      afterEach(() => {
+        vi.restoreAllMocks();
+      });
+
+      it("saves both changes when two library saves overlap", async () => {
+        const service = await createServiceWithTwoGames();
+
+        const results = await Promise.allSettled([
+          service.updateGame(sha256String("a"), { title: "New A" }),
+          service.updateGame(sha256String("b"), { title: "New B" }),
+        ]);
+
+        expect(results.map((result) => result.status)).toEqual(["fulfilled", "fulfilled"]);
+        expect(fs.existsSync(libraryFile())).toBe(true);
+        expect(savedTitles()).toEqual(["New A", "New B"]);
+      });
+
+      it("rejects only the save that failed and still runs the one behind it", async () => {
+        const service = await createServiceWithTwoGames();
+        vi.spyOn(fs.promises, "writeFile").mockRejectedValueOnce(new Error("disk full"));
+
+        const first = service.updateGame(sha256String("a"), { title: "New A" });
+        const second = service.updateGame(sha256String("b"), { title: "New B" });
+
+        await expect(first).rejects.toThrow("disk full");
+        await expect(second).resolves.toBeUndefined();
+        expect(savedTitles()).toEqual(["New A", "New B"]);
+      });
+
+      it("saves again after an earlier save failed", async () => {
+        const service = await createServiceWithTwoGames();
+        // A folder in the temporary file's place makes the write fail.
+        const blocker = `${libraryFile()}.tmp`;
+        fs.mkdirSync(blocker);
+        await expect(service.updateGame(sha256String("a"), { title: "New A" })).rejects.toThrow();
+        expect(savedTitles()).toEqual(["Game A", "Game B"]);
+
+        fs.rmdirSync(blocker);
+        await service.updateGame(sha256String("b"), { title: "New B" });
+
+        expect(savedTitles()).toEqual(["New A", "New B"]);
+      });
+
+      it("doesn't make a config save wait for a library save", async () => {
+        const service = await createServiceWithTwoGames();
+        const writeFile = fs.promises.writeFile;
+        const libraryWrite = Promise.withResolvers<void>();
+        vi.spyOn(fs.promises, "writeFile").mockImplementation(async (file, ...rest) => {
+          if (file === `${libraryFile()}.tmp`) {
+            await libraryWrite.promise;
+          }
+          return writeFile(file, ...rest);
+        });
+
+        const librarySave = service.updateGame(sha256String("a"), { title: "New A" });
+        await service.updateSystemPath("nes", "/new/nes");
+
+        expect(savedTitles()).toEqual(["Game A", "Game B"]);
+        libraryWrite.resolve();
+        await librarySave;
+        expect(savedTitles()).toEqual(["New A", "Game B"]);
+      });
     });
 
     it("falls back to .bak when primary library.json is corrupt", async () => {
