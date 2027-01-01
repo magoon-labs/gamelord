@@ -1,0 +1,55 @@
+namespace gamelord_player.catalog
+
+const SAMPLE: str = "[{\"id\":\"a\",\"title\":\"Lawn Mower\",\"systemId\":\"nes\",\"romPath\":\"/r/NES/a.nes\",\"coverArt\":\"artwork://a.png\",\"coverArtAspectRatio\":1.143,\"favorite\":true},{\"id\":\"b\",\"title\":\"Other\",\"systemId\":\"gb\",\"romPath\":\"/r/b.gb\"}]"
+
+fn sample() -> Catalog fails { std.json.Bad } {
+    let shelves = gamelord_player.shelves.Shelves { shelves: [
+        gamelord_player.shelves.Shelf { folder: "/r/NES", system: "nes", files: ["zelda (U) [!].nes", "a.nes", "Mega Man 2 (USA).nes"] },
+        gamelord_player.shelves.Shelf { folder: "/r/GB", system: "gb", files: ["Mega Man V (World).zip"] },
+    ] }
+    gather(shelves, parse(SAMPLE)?, "/art")
+}
+
+fn titles(c: Catalog) -> Vec<str> { [c.games[i].title.clone() for i in c.visible] }
+
+test "a damaged library is refused, and unknown fields and missing covers are fine" {
+    let damaged = try parse("[{\"title\":")
+    assert damaged.is_err()
+    let games = parse(SAMPLE)?
+    assert games.len() == 2 && games[0].title == "Lawn Mower" && games[1].cover_art is .None
+}
+
+test "a cover stays inside the artwork folder" {
+    let games = parse(SAMPLE)?
+    assert cover_path("/art", games[0]) == .Some("/art/a.png")
+    assert cover_path("/art", games[1]) is .None
+    for url in ["artwork://", "artwork://../library.json", "artwork://x/y.png", "https://example.com/a.png"] {
+        let game = games[0].clone()
+        game.cover_art = .Some(url.clone())
+        assert cover_path("/art", game) is .None
+    }
+}
+
+test "a game in both libraries is listed once, with the Electron app's title and cover" {
+    let c = sample()?
+    c.narrow("", "")
+    assert titles(c) == ["Lawn Mower", "Mega Man 2", "Mega Man V", "Other", "zelda"]
+    assert c.games[0].cover == .Some("/art/a.png") && c.games[1].cover is .None && c.games[1].notes == "(USA)"
+    assert c.count("nes") == 3 && c.count("gb") == 2 && c.count("snes") == 0
+}
+
+test "search ignores case and word order, and works within the chosen system" {
+    let c = sample()?
+    c.narrow("", "nothing like it")
+    assert titles(c).is_empty()
+    c.narrow("", " MAN  mega")
+    assert titles(c) == ["Mega Man 2", "Mega Man V"]
+    c.narrow("nes", "mega")
+    assert titles(c) == ["Mega Man 2"]
+    c.narrow("", "usa")
+    assert titles(c) == ["Mega Man 2"]
+}
+
+test "numbers are grouped in thousands" {
+    for (n, text) in [(0u64, "0"), (999, "999"), (1000, "1,000"), (15543, "15,543"), (1002030, "1,002,030")] { assert grouped(n) == text }
+}

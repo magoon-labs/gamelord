@@ -166,12 +166,23 @@ fn option(args: Vec<str>, name: str) -> Option<str> {
     .None
 }
 
+/// Says in a window why a game started from the library can't run, as nobody sees its output.
+fn show_error(game: str, message: str) needs { ui.WindowHost } {
+    let _ = ui.app.run("GameLord", 560.0, 220.0, message.clone(), { text, mut v =>
+        let page = v.style(ui.Style { bg: .Some(ui.Color.srgb(10u8, 12u8, 18u8, 1.0)), pad: ui.Insets.all(24.0) })
+        v.col("error", ui.Box { h: .Fill, gap: 10.0, justify: .Center, style: page }) { mut v =>
+            v.text("title", "$game couldn't be started", v.style(ui.Style { color: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.95)), font: ui.Font.sized(18.0, ui.FACE_BOLD) }))
+            v.text("why", text, v.style(ui.Style { color: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.7)), font: ui.Font.sized(14.0, ui.FACE_REGULAR) }))
+        }
+    }, { mut _text, move _msg: Msg, mut _cmds => })
+}
+
 pub fn main() -> u8 {
-    provide { std.Unsafe } { provide { std.sys.Host, ui.WindowHost, gamelord_player.host.Libretro, AudioOut, ui.ImageEffectHost, ui.HdrHost, gamelord_player.gamepad.Gamepads } {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, gamelord_player.host.Libretro, AudioOut, ui.ImageEffectHost, ui.HdrHost, gamelord_player.gamepad.Gamepads } {
         let args = std.os.args()
         if args.is_empty() { return gamelord_player.library.run() }
         if args.len() < 2 {
-            std.sys.Stdio.eprintln("usage: gamelord-player [CORE ROM] [--shader pixel|crt-geom] [--stop-after N] [--skip N] [--states DIR] [--show-controls speed|shader|settings|bars] [--show-power on|off MS]")
+            std.sys.Stdio.eprintln("usage: gamelord-player [CORE ROM] [--shader pixel|crt-geom] [--stop-after N] [--skip N] [--states DIR] [--bios DIR] [--show-error] [--show-controls speed|shader|settings|bars] [--show-power on|off MS]")
             return 2
         }
         // Not `--frames`: the Linux window host reads that flag from the process arguments itself.
@@ -183,19 +194,21 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("error: unknown shader $shader_name")
             return 2
         }
+        let title = gamelord_player.states.stem(args[1])
+        let states = option(args, "--states") ?? "${std.sys.Env.var("HOME") ?? "."}/.local/state/gamelord-blood/$title"
+        // Some cores keep saves of their own there. If it can't be made, the first save says so.
+        let _ = try std.sys.Fs.make_dir_all(states)
         try {
-            gamelord_player.host.start(gamelord_player.host.Launch { core_path: args[0].clone(), rom_path: args[1].clone() })?
+            gamelord_player.host.start(gamelord_player.host.Launch { core_path: args[0].clone(), rom_path: args[1].clone(), system_dir: option(args, "--bios") ?? ".", save_dir: states.clone() })?
         } catch {
             gamelord_player.host.CoreError { message } => {
                 std.sys.Stdio.eprintln("error: $message")
+                if args.contains("--show-error") { show_error(gamelord_player.states.stem(args[1]), message) }
                 return 1
             }
         }
         defer gamelord_player.host.close()
-        let title = gamelord_player.states.stem(args[1])
         let core = gamelord_player.host.name()
-        let states = option(args, "--states") ?? "${std.sys.Env.var("HOME") ?? "."}/.local/state/gamelord-blood/$title"
-
         let frame_ns = (1000000000.0 / gamelord_player.host.fps()).to_u64()
         let samples: Vec<i16> = Vec.filled(4096, 0)
 

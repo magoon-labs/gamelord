@@ -2,7 +2,7 @@
 
 An experimental native GameLord, written in [Blood](https://github.com/anomalyco/blood), that competes with the Electron app in `apps/desktop`. It plays software-rendered libretro cores on Linux with Wayland.
 
-It shows the games the Electron app already knows, from `~/.config/GameLord`, and never writes there. Its own save states and in-game saves are in `~/.local/state/gamelord-blood`, so the two apps don't share progress.
+It keeps its own library and progress. It also shows the games and covers the Electron app knows, from `~/.config/GameLord`, and uses the cores there, but never writes there.
 
 The Electron app is the one we ship.
 
@@ -26,7 +26,22 @@ pnpm --filter @gamelord/desktop-blood player:start            # the library
 pnpm --filter @gamelord/desktop-blood player:start CORE ROM   # one game
 ```
 
-Cores the Electron app downloaded are in `~/.config/GameLord/cores`. Use absolute paths. The library can't download a core yet, so play a system once in the Electron app first.
+Use absolute paths for one game.
+
+## The library
+
+Add a folder with **+ Add folder**, which needs `zenity`. GameLord works out each game's system from its folder's name and its file extension, and only reads names, so a network drive is fine. It remembers what it found, looks again each time it opens, and keeps the games of a folder it can't reach.
+
+- **Cores** download from the libretro buildbot, with `curl`, the first time you play a system.
+- **Zipped games** are unpacked first. The last 20 are kept.
+- **Saturn** needs `mpr-17933.bin` and `sega_101.bin` in `~/.local/share/gamelord-blood/bios`.
+- **N64, PSP and GameCube** games are listed but can't be played yet, because their cores draw with the GPU.
+
+| What | Where |
+| --- | --- |
+| Library, cores, BIOS files | `~/.local/share/gamelord-blood` |
+| Save states and in-game saves, by system | `~/.local/state/gamelord-blood` |
+| Unpacked games | `~/.cache/gamelord-blood` |
 
 ## Compare with the Electron app
 
@@ -42,5 +57,6 @@ Both apps open their library and play the same test game with a throwaway home f
 
 - The patches are for v0.0.26. Three of the six no longer apply cleanly to v0.0.29. Blood doesn't take outside pull requests.
 - On X11, key releases, the hidden cursor and HDR don't work.
-- The library reads its files when it opens and shows changes only after a restart. Every cover is loaded, not just the visible ones, which hasn't been tried with a large library.
-- Not built: adding or scanning games, artwork download, favorites, sorting, core download, disc swapping, cheats, multi-pass shaders and GPU-rendered cores.
+- Only games the Electron app knows have covers.
+- Nintendo DS games run, but there's no touch input.
+- Not built: artwork download, favorites, sorting, disc swapping, cheats, core options, multi-pass shaders and GPU-rendered cores.
