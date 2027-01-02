@@ -23,6 +23,7 @@ import {
   saveWindowStateNow,
 } from "./main/utils/windowState";
 import { animateWindowClose } from "./main/windowCloseAnimation";
+import { openLinksInBrowser } from "./main/utils/externalLinks";
 
 // Initialize Sentry crash reporting as early as possible.
 // SENTRY_DSN is injected at build time via electron.vite.config.ts `define`.
@@ -77,6 +78,8 @@ const createWindow = () => {
       additionalArguments: sentryRendererArguments(),
     },
   });
+
+  openLinksInBrowser(mainWindow);
 
   // The renderer sends 'app:contentReady' once the library data has loaded
   // and the UI is rendered at opacity 0. Showing the window at that point

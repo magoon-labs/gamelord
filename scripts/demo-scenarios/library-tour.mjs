@@ -9,15 +9,6 @@ const thirdCard = 'role=button[name^="Play "] >> nth=2';
 const secondFavorite = `${secondCard} >> role=button[name=/favorite/i]`;
 const search = 'input[placeholder="Search games..."]';
 
-/** Close the account prompt that can open at startup, before recording begins. */
-export async function setup(page) {
-  const cancel = page.getByRole("alertdialog").getByRole("button", { name: "Cancel" });
-  if (await cancel.isVisible().catch(() => false)) {
-    await cancel.click();
-    await page.waitForTimeout(400);
-  }
-}
-
 export const steps = [
   { caption: "Your games, with cover art" },
   { glide: firstCard },

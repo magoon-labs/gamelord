@@ -3,19 +3,19 @@ import {
   GameLibrary,
   Button,
   Badge,
-  Input,
   AlertDialog,
   AlertDialogContent,
   AlertDialogHeader,
   AlertDialogTitle,
-  AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogCancel,
   CoreDownloadBanner,
   CommandPalette,
   cn,
   ArtworkSyncStore,
+  ArtworkSetupBanner,
   ArtworkSyncErrorDialog,
+  ScreenScraperAccountDialog,
   type ArtworkSyncBlockingErrorCode,
   type Game,
   type Game as UiGame,
@@ -25,16 +25,18 @@ import {
 } from "@gamelord/ui";
 import { Plus, FolderOpen, RefreshCw, ImageDown, X } from "lucide-react";
 import type { Game as AppGame, GameSystem } from "../../types/library";
-import type { ArtworkProgress } from "../../types/artwork";
+import type { ArtworkProgress, ArtworkSyncStatus } from "../../types/artwork";
 import type { GamelordAPI } from "../types/global";
 import { EmptyLibrary } from "./EmptyLibrary";
 import { useMenuEvents } from "../hooks/useMenuEvents";
+import { useScreenScraperAccount } from "../hooks/useScreenScraperAccount";
 import { useSfx } from "../hooks/useSfx";
 import {
-  isBlockingSyncError,
   presentBlockingSyncError,
+  presentGameSync,
   presentSyncError,
-  type ArtworkSyncErrorPresentation,
+  presentSyncSummary,
+  type ArtworkSyncOutcome,
 } from "../lib/artworkSyncError";
 
 interface CoreDownloadProgress {
@@ -96,17 +98,15 @@ export const LibraryView: React.FC<{
     found: number;
     notFound: number;
     errors: number;
-    lastErrorCode?: string;
     lastError?: string;
-    /** First auth/config failure; sticks so later per-game errors can't mask it. */
-    blockingErrorCode?: ArtworkSyncBlockingErrorCode;
   }>({ found: 0, notFound: 0, errors: 0 });
-  const [showCredentialsDialog, setShowCredentialsDialog] = useState(false);
-  const [credentialUserId, setCredentialUserId] = useState("");
-  const [credentialPassword, setCredentialPassword] = useState("");
-  const [credentialError, setCredentialError] = useState("");
-  const [isValidatingCredentials, setIsValidatingCredentials] = useState(false);
-  const [dontAskAgain, setDontAskAgain] = useState(false);
+  const [showAccountDialog, setShowAccountDialog] = useState(false);
+  /** Decides whether to offer artwork setup. Null until loaded from the main process. */
+  const [artworkSetup, setArtworkSetup] = useState<{
+    canSync: boolean;
+    dismissed: boolean;
+    hasCredentials: boolean;
+  } | null>(null);
   /** Notification banner shown after sync completes or errors. */
   const [syncNotification, setSyncNotification] = useState<{
     message: string;
@@ -175,7 +175,21 @@ export const LibraryView: React.FC<{
     [artworkSyncStore],
   );
 
+  /** Reload whether artwork setup should be offered. Settings can change it too. */
+  const loadArtworkSetup = async () => {
+    try {
+      const [credentials, dismissed] = await Promise.all([
+        api.artwork.getCredentials(),
+        api.artwork.isCredentialPromptDismissed(),
+      ]);
+      setArtworkSetup({ ...credentials, dismissed });
+    } catch (error) {
+      console.error("Failed to load artwork setup:", error);
+    }
+  };
+
   useEffect(() => {
+    void loadArtworkSetup();
     loadLibrary().then(async (loadedGames) => {
       if (loadedGames.length > 0) {
         // Library has games — no need to wait for homebrew import.
@@ -183,15 +197,9 @@ export const LibraryView: React.FC<{
 
         // Auto-sync artwork for any games missing cover art
         try {
-          const { hasCredentials } = await api.artwork.getCredentials();
-          if (hasCredentials) {
+          const { canSync, hasCredentials } = await api.artwork.getCredentials();
+          if (canSync && hasCredentials) {
             await api.artwork.syncAll();
-          } else {
-            // No credentials — prompt unless the user previously opted out
-            const dismissed = await api.artwork.isCredentialPromptDismissed();
-            if (!dismissed) {
-              setShowCredentialsDialog(true);
-            }
           }
         } catch (error) {
           console.error("Auto-sync check failed:", error);
@@ -287,69 +295,24 @@ export const LibraryView: React.FC<{
         syncResults.current.notFound++;
       } else if (progress.phase === "error") {
         syncResults.current.errors++;
-        syncResults.current.lastErrorCode = progress.errorCode;
         syncResults.current.lastError = progress.error;
-        if (isBlockingSyncError(progress.errorCode)) {
-          syncResults.current.blockingErrorCode ??= progress.errorCode;
-        }
       }
     });
 
-    const showSyncFailure = (presentation: ArtworkSyncErrorPresentation) => {
-      if (presentation.kind === "dialog") {
-        setBlockingSyncError(presentation.errorCode);
-      } else {
-        setSyncNotification({ message: presentation.message, variant: "error" });
-      }
-    };
-
-    api.on("artwork:syncComplete", () => {
+    api.on("artwork:syncComplete", (raw: unknown) => {
       setSyncCounter(null);
       loadLibrary();
+      void loadArtworkSetup();
 
-      // Show summary notification
-      const { found, notFound, errors, lastErrorCode, lastError, blockingErrorCode } =
-        syncResults.current;
-      const total = found + notFound + errors;
-      if (total > 0) {
-        const hasError =
-          blockingErrorCode !== undefined ||
-          lastErrorCode === "timeout" ||
-          lastErrorCode === "rate-limited" ||
-          errors > 0;
+      const { stoppedBy } = raw as ArtworkSyncStatus;
+      const summary = presentSyncSummary({ ...syncResults.current, stoppedBy });
+      if (summary) {
+        const hasError = stoppedBy !== undefined || syncResults.current.errors > 0;
         playSfxRef.current(hasError ? "error" : "syncComplete");
-        if (blockingErrorCode) {
-          if (blockingErrorCode === "auth-failed") {
-            // Clear bad credentials so the dialog reopens on next attempt
-            api.artwork.clearCredentials();
-          }
-          showSyncFailure(presentBlockingSyncError(blockingErrorCode));
-        } else if (lastErrorCode === "timeout") {
-          setSyncNotification({
-            message: "Artwork sync stopped: ScreenScraper is not responding. Try again later.",
-            variant: "error",
-          });
-        } else if (lastErrorCode === "rate-limited") {
-          setSyncNotification({
-            message:
-              "Artwork sync stopped: ScreenScraper is rate limiting requests. Please wait a few minutes and try again.",
-            variant: "error",
-          });
-        } else if (errors > 0) {
-          setSyncNotification({
-            message: `Artwork sync finished with errors: ${found} found, ${errors} failed${lastError ? ` (${lastError})` : ""}, ${notFound} not in database.`,
-            variant: "warning",
-          });
-        } else if (notFound > 0 && found === 0) {
-          setSyncNotification({
-            message: `No artwork found. ${notFound} game${notFound === 1 ? "" : "s"} not recognized by ScreenScraper.`,
-            variant: "warning",
-          });
-        } else if (found > 0) {
-          setSyncNotification({
-            message: `Downloaded artwork for ${found} game${found === 1 ? "" : "s"}.${notFound > 0 ? ` ${notFound} not found.` : ""}`,
-            variant: "success",
-          });
+        if (summary.kind === "dialog") {
+          setBlockingSyncError(summary.errorCode);
+        } else {
+          setSyncNotification({ message: summary.message, variant: summary.variant });
         }
       }
       // Reset for next sync
@@ -362,7 +325,12 @@ export const LibraryView: React.FC<{
       artworkSyncStore.clear();
       syncResults.current = { found: 0, notFound: 0, errors: 0 };
 
-      showSyncFailure(presentSyncError(data.errorCode, data.error));
+      const presentation = presentSyncError(data.errorCode, data.error);
+      if (presentation.kind === "dialog") {
+        setBlockingSyncError(presentation.errorCode);
+      } else {
+        setSyncNotification({ message: presentation.message, variant: "error" });
+      }
     });
 
     return () => {
@@ -408,8 +376,8 @@ export const LibraryView: React.FC<{
       }
 
       try {
-        const { hasCredentials } = await api.artwork.getCredentials();
-        if (!hasCredentials) {
+        const { canSync, hasCredentials } = await api.artwork.getCredentials();
+        if (!canSync || !hasCredentials) {
           return;
         }
 
@@ -527,64 +495,58 @@ export const LibraryView: React.FC<{
 
   const isSyncing = syncCounter !== null;
 
-  const handleSaveCredentials = async () => {
-    if (!credentialUserId || !credentialPassword) {
-      setCredentialError("Both username and password are required.");
-      return;
-    }
+  const account = useScreenScraperAccount({
+    artwork: api.artwork,
+    onConnected: () => {
+      setShowAccountDialog(false);
+      setArtworkSetup((prev) => prev && { ...prev, hasCredentials: true });
+    },
+  });
 
-    setCredentialError("");
-    setIsValidatingCredentials(true);
-    try {
-      const result = await api.artwork.setCredentials(credentialUserId, credentialPassword);
-      if (result.success) {
-        setShowCredentialsDialog(false);
-        setCredentialUserId("");
-        setCredentialPassword("");
-        setCredentialError("");
-        await api.artwork.syncAll();
-      } else {
-        // Show specific error messages based on error code
-        if (result.errorCode === "config-error") {
-          setCredentialError(
-            "ScreenScraper API is not configured. Developer credentials are missing from the .env file.",
-          );
-        } else if (result.errorCode === "auth-failed") {
-          setCredentialError(
-            "Invalid username or password. Please check your ScreenScraper credentials.",
-          );
-        } else if (result.errorCode === "timeout") {
-          setCredentialError(
-            "Could not reach ScreenScraper. The server may be down — try again later.",
-          );
-        } else if (result.errorCode === "rate-limited") {
-          setCredentialError(
-            "ScreenScraper is rate limiting requests. Please wait a moment and try again.",
-          );
-        } else if (result.errorCode === "network-error") {
-          setCredentialError(
-            "Could not connect to ScreenScraper. Check your internet connection and try again.",
-          );
-        } else {
-          setCredentialError(result.error ?? "Failed to validate credentials.");
-        }
-      }
-    } finally {
-      setIsValidatingCredentials(false);
+  const openAccountDialog = () => {
+    playSfx("dialogOpen");
+    setShowAccountDialog(true);
+  };
+
+  const showSyncOutcome = (outcome: ArtworkSyncOutcome) => {
+    if (outcome.kind === "dialog") {
+      setBlockingSyncError(outcome.errorCode);
+    } else {
+      setSyncNotification({ message: outcome.message, variant: outcome.variant });
     }
   };
 
-  const handleSyncSingleGame = async (gameId: string) => {
-    const { hasCredentials } = await api.artwork.getCredentials();
-    if (!hasCredentials) {
-      setShowCredentialsDialog(true);
-      return;
+  /** Download artwork for one game, reporting progress on its card and the result above the library. */
+  const handleSyncSingleGame = async (game: Pick<AppGame, "id" | "title">) => {
+    try {
+      const { canSync, hasCredentials } = await api.artwork.getCredentials();
+      if (!canSync) {
+        showSyncOutcome({ ...presentBlockingSyncError("config-error"), variant: "error" });
+        return;
+      }
+      if (!hasCredentials) {
+        openAccountDialog();
+        return;
+      }
+      setCardPhase(game.id, "querying");
+      const result = await api.artwork.syncGame(game.id);
+      const outcome = presentGameSync(game.title, result);
+      setCardPhase(
+        game.id,
+        result.success ? "done" : outcome.variant === "error" ? "error" : "not-found",
+      );
+      playSfx(outcome.variant === "error" ? "error" : "syncComplete");
+      showSyncOutcome(outcome);
+      if (result.success) {
+        await loadLibrary();
+      }
+    } catch (error) {
+      setCardPhase(game.id, "error");
+      showSyncOutcome({
+        ...presentSyncError(undefined, error instanceof Error ? error.message : String(error)),
+        variant: "error",
+      });
     }
-    const result = await api.artwork.syncGame(gameId);
-    if (!result.success) {
-      console.error(`Artwork sync failed for game ${gameId}:`, result.error);
-    }
-    await loadLibrary();
   };
 
   /** Switches the active system filter. The FLIP hook in GameLibrary handles animation. */
@@ -637,6 +599,27 @@ export const LibraryView: React.FC<{
       api.library.updateGame(uiGame.id, { favorite: nextFavorite });
     },
     [idToGame, api, playSfx],
+  );
+
+  const missingCoverCount = useMemo(() => games.filter((game) => !game.coverArt).length, [games]);
+
+  const syncSingleGameRef = useRef(handleSyncSingleGame);
+  syncSingleGameRef.current = handleSyncSingleGame;
+  /** The parent's menu items, plus artwork download for games without a cover. */
+  const getCardMenuItems = useCallback(
+    (game: Game): Array<GameCardMenuItem> => [
+      ...(getMenuItems?.(game) ?? []),
+      ...(game.coverArt
+        ? []
+        : [
+            {
+              icon: <ImageDown className="h-4 w-4" />,
+              label: "Download Artwork",
+              onClick: () => void syncSingleGameRef.current(game),
+            },
+          ]),
+    ],
+    [getMenuItems],
   );
 
   const filteredGames = useMemo(
@@ -874,6 +857,25 @@ export const LibraryView: React.FC<{
         </div>
       </div>
 
+      {/* Offer artwork setup */}
+      <ArtworkSetupBanner
+        missingCount={missingCoverCount}
+        onDismiss={() => {
+          playSfx("click");
+          setArtworkSetup((prev) => prev && { ...prev, dismissed: true });
+          void api.artwork.dismissCredentialPrompt();
+        }}
+        onSetUp={openAccountDialog}
+        open={
+          artworkSetup !== null &&
+          artworkSetup.canSync &&
+          !artworkSetup.hasCredentials &&
+          !artworkSetup.dismissed &&
+          !isSyncing &&
+          missingCoverCount > 0
+        }
+      />
+
       {/* Sync result notification */}
       {syncNotification && (
         <div
@@ -952,7 +954,7 @@ export const LibraryView: React.FC<{
             games={uiGames}
             onPlayGame={handlePlayUiGame}
             onGameOptions={handleUiGameOptions}
-            getMenuItems={getMenuItems}
+            getMenuItems={getCardMenuItems}
             onToggleFavorite={handleToggleFavorite}
             artworkSyncStore={artworkSyncStore}
             airborneGameId={airborneGameId}
@@ -991,21 +993,20 @@ export const LibraryView: React.FC<{
             <AlertDialogTitle className="text-base">{optionsMenuGame?.title}</AlertDialogTitle>
           </AlertDialogHeader>
           <div className="flex flex-col gap-1">
-            <Button
-              variant="ghost"
-              className="justify-start"
-              onClick={() => {
-                playSfx("click");
-                const gameId = optionsMenuGame?.id;
-                setOptionsMenuOpen(false);
-                if (gameId) {
-                  handleSyncSingleGame(gameId);
-                }
-              }}
-            >
-              <ImageDown className="h-4 w-4 mr-2" />
-              Download Artwork
-            </Button>
+            {optionsMenuGame && !optionsMenuGame.coverArt && (
+              <Button
+                variant="ghost"
+                className="justify-start"
+                onClick={() => {
+                  playSfx("click");
+                  setOptionsMenuOpen(false);
+                  void handleSyncSingleGame(optionsMenuGame);
+                }}
+              >
+                <ImageDown className="h-4 w-4 mr-2" />
+                Download Artwork
+              </Button>
+            )}
             <Button
               variant="ghost"
               className="justify-start text-destructive hover:text-destructive"
@@ -1048,93 +1049,25 @@ export const LibraryView: React.FC<{
         onUpdateCredentials={() => {
           playSfx("click");
           setBlockingSyncError(null);
-          setShowCredentialsDialog(true);
+          openAccountDialog();
         }}
       />
 
-      {/* ScreenScraper credentials dialog */}
-      <AlertDialog open={showCredentialsDialog} onOpenChange={setShowCredentialsDialog}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>ScreenScraper Account</AlertDialogTitle>
-            <AlertDialogDescription asChild>
-              <div className="space-y-4">
-                <p>
-                  GameLord uses ScreenScraper to download cover art and game metadata. Enter your
-                  free account credentials to get started.
-                </p>
-                <p className="text-xs">Don&apos;t have an account? Register at screenscraper.fr</p>
-                <div className="space-y-2">
-                  <Input
-                    placeholder="Username"
-                    value={credentialUserId}
-                    onChange={(e) => setCredentialUserId(e.target.value)}
-                  />
-                  <Input
-                    type="password"
-                    placeholder="Password"
-                    value={credentialPassword}
-                    onChange={(e) => setCredentialPassword(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        handleSaveCredentials();
-                      }
-                    }}
-                  />
-                  {credentialError && <p className="text-sm text-destructive">{credentialError}</p>}
-                </div>
-              </div>
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter className="flex-col gap-3 sm:flex-col">
-            <div className="flex items-center justify-between w-full">
-              <label className="flex items-center gap-2 text-sm text-muted-foreground cursor-pointer">
-                <input
-                  checked={dontAskAgain}
-                  className="rounded border-input"
-                  onChange={(e) => setDontAskAgain(e.target.checked)}
-                  type="checkbox"
-                />
-                Don&apos;t ask again
-              </label>
-              <div className="flex gap-2">
-                <AlertDialogCancel
-                  onClick={() => {
-                    playSfx("dialogClose");
-                    if (dontAskAgain) {
-                      void api.artwork.dismissCredentialPrompt();
-                    }
-                    setCredentialUserId("");
-                    setCredentialPassword("");
-                    setCredentialError("");
-                    setDontAskAgain(false);
-                  }}
-                >
-                  Cancel
-                </AlertDialogCancel>
-                {/* Use a regular Button instead of AlertDialogAction to prevent
-                    the dialog from auto-closing when validation fails. */}
-                <Button
-                  onClick={() => {
-                    playSfx("click");
-                    void handleSaveCredentials();
-                  }}
-                  disabled={isValidatingCredentials}
-                >
-                  {isValidatingCredentials ? (
-                    <>
-                      <RefreshCw className="h-4 w-4 mr-2 animate-spin" />
-                      Validating...
-                    </>
-                  ) : (
-                    "Save"
-                  )}
-                </Button>
-              </div>
-            </div>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {/* ScreenScraper account dialog */}
+      <ScreenScraperAccountDialog
+        error={account.error}
+        isConnecting={account.isConnecting}
+        onClose={() => {
+          playSfx("dialogClose");
+          account.cancel();
+          setShowAccountDialog(false);
+        }}
+        onConnect={(userId, password) => {
+          playSfx("click");
+          void account.connect(userId, password);
+        }}
+        open={showAccountDialog}
+      />
     </div>
   );
 };
