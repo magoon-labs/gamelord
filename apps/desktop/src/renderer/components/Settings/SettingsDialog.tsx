@@ -14,6 +14,7 @@ import {
   SHADER_LABELS,
   SHADER_PRESETS,
   ControllerConfig,
+  HdrCapabilityList,
   detectHdrCapabilities,
 } from "@gamelord/ui";
 import {
@@ -350,8 +351,6 @@ const EmulationTab: React.FC = () => {
     playSfx("click");
   };
 
-  const hdrSupported = hdrCaps.hdrDisplay && hdrCaps.p3Gamut;
-
   return (
     <div className="space-y-6">
       <div>
@@ -392,9 +391,7 @@ const EmulationTab: React.FC = () => {
             </SelectContent>
           </Select>
         </SettingRow>
-        <div className="text-xs text-muted-foreground mt-1">
-          {hdrSupported ? "HDR: Supported on this display" : "HDR: Not available on this display"}
-        </div>
+        <HdrCapabilityList capabilities={hdrCaps} className="mt-1" />
       </div>
 
       <div>
