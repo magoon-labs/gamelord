@@ -16,7 +16,11 @@ const downloadAgent = new https.Agent({
 });
 import { artworkLog } from "../logger";
 import { LibraryService } from "./LibraryService";
-import { ScreenScraperClient, ScreenScraperError } from "./ScreenScraperClient";
+import {
+  ScreenScraperClient,
+  ScreenScraperError,
+  type ScreenScraperErrorCode,
+} from "./ScreenScraperClient";
 import {
   ArtworkConfig,
   ArtworkErrorCode,
@@ -56,6 +60,25 @@ export const MAX_CONCURRENT_DOWNLOADS = 2;
 
 /** Backoff delay after a rate limit (429) response. */
 const RATE_LIMIT_BACKOFF_MS = 10_000;
+
+/** Failures that every other game would hit too, so a sync stops at the first one. */
+const FATAL_ERROR_CODES = new Set<ScreenScraperErrorCode | undefined>([
+  "app-rejected",
+  "auth-failed",
+  "config-error",
+  "quota-exceeded",
+]);
+
+/** Failures that may pass, so a sync stops only when several games in a row hit them. */
+const TRANSIENT_ERROR_CODES = new Set<ScreenScraperErrorCode | undefined>([
+  "network-error",
+  "rate-limited",
+  "service-unavailable",
+  "timeout",
+]);
+
+/** How many games in a row may fail with a transient error before a sync gives up. */
+const MAX_CONSECUTIVE_FAILURES = 3;
 
 /**
  * Most games the metadata backfill looks up per launch. ScreenScraper allows
@@ -213,7 +236,9 @@ export class ArtworkService extends EventEmitter {
 
       try {
         // Created per lookup so that changed or removed credentials take effect
-        const gameInfo = await this.createClient().fetchByHash(game.romHashes.md5, game.systemId);
+        const gameInfo = await this.createClient().fetchByHash(game.romHashes.md5, game.systemId, {
+          throwOnUnmatchedLimit: true,
+        });
         failuresInARow = 0;
         this.applyBackfill(id, gameInfo);
         unsaved++;
@@ -267,8 +292,8 @@ export class ArtworkService extends EventEmitter {
   private isBackfillBlocked(error: unknown): boolean {
     return (
       error instanceof ScreenScraperError &&
-      (error.errorCode === "auth-failed" ||
-        error.errorCode === "config-error" ||
+      (FATAL_ERROR_CODES.has(error.errorCode) ||
+        error.errorCode === "service-unavailable" ||
         LIMIT_STATUS_CODES.has(error.statusCode))
     );
   }
@@ -397,8 +422,9 @@ export class ArtworkService extends EventEmitter {
   /**
    * API step of the pipeline: look the game up on ScreenScraper by hash, then
    * by name. Rate-limited via waitForRateLimit(). Returns null (and marks the
-   * game artworkNotFound) when neither lookup matches.
-   * Throws ScreenScraperError with errorCode 'auth-failed' if credentials are invalid.
+   * game artworkNotFound) when ScreenScraper answers both lookups without a match.
+   * Throws ScreenScraperError if either answer is missing, so that an outage
+   * never counts as "not found".
    */
   private async queryGame(game: Game): Promise<ScreenScraperGameInfo | null> {
     const client = this.createClient();
@@ -408,14 +434,17 @@ export class ArtworkService extends EventEmitter {
 
     // Step 1: Query ScreenScraper by hash
     let gameInfo: ScreenScraperGameInfo | null = null;
+    let hashLookupError: ScreenScraperError | undefined;
     try {
       await this.waitForRateLimit();
       gameInfo = await client.fetchByHash(md5, game.systemId);
     } catch (error) {
       if (error instanceof ScreenScraperError) {
-        if (error.errorCode === "auth-failed") {
-          throw error; // Auth errors must propagate — never swallow
+        // The name search would fail the same way
+        if (FATAL_ERROR_CODES.has(error.errorCode) || error.errorCode === "service-unavailable") {
+          throw error;
         }
+        hashLookupError = error;
         if (error.errorCode === "rate-limited") {
           await this.sleep(RATE_LIMIT_BACKOFF_MS);
         }
@@ -427,15 +456,12 @@ export class ArtworkService extends EventEmitter {
 
     // Step 3: Fallback to name search
     if (!gameInfo) {
-      try {
-        await this.waitForRateLimit();
-        gameInfo = await client.fetchByName(game.title, game.systemId);
-      } catch (error) {
-        if (error instanceof ScreenScraperError && error.errorCode === "auth-failed") {
-          throw error; // Auth errors must propagate
-        }
-        // Other errors: game is genuinely not found via name search
-      }
+      await this.waitForRateLimit();
+      gameInfo = await client.fetchByName(game.title, game.systemId);
+    }
+
+    if (!gameInfo && hashLookupError) {
+      throw hashLookupError;
     }
 
     if (!gameInfo) {
@@ -744,6 +770,7 @@ export class ArtworkService extends EventEmitter {
    * MAX_CONCURRENT_DOWNLOADS downloads are in flight. A game's terminal progress
    * event (done / not-found / error) is emitted only once its own download settles.
    * Cancellation stops new queries; downloads already in flight still settle.
+   * So does a fatal error, or MAX_CONSECUTIVE_FAILURES transient ones in a row.
    */
   private async runSyncBatch(gameIds: Array<string>): Promise<ArtworkSyncStatus> {
     const total = gameIds.length;
@@ -752,6 +779,8 @@ export class ArtworkService extends EventEmitter {
     let notFound = 0;
     let errors = 0;
     let processedAtLastFlush = 0;
+    let consecutiveFailures = 0;
+    let stoppedBy: ArtworkErrorCode | undefined;
     const downloads = new Set<Promise<void>>();
 
     const finishGame = (
@@ -843,11 +872,15 @@ export class ArtworkService extends EventEmitter {
       let gameInfo: ScreenScraperGameInfo | null;
       try {
         gameInfo = await this.queryGame(game);
+        consecutiveFailures = 0;
       } catch (error) {
         finishGame(game, current, { error });
         const errorCode = error instanceof ScreenScraperError ? error.errorCode : undefined;
-        // Auth and config failures should stop the entire batch — no point continuing
-        if (errorCode === "auth-failed" || errorCode === "config-error") {
+        consecutiveFailures = TRANSIENT_ERROR_CODES.has(errorCode) ? consecutiveFailures + 1 : 0;
+        if (FATAL_ERROR_CODES.has(errorCode) || consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+          stoppedBy = errorCode as ArtworkErrorCode;
+          // Queued games would fail the same way. They stay eligible for the next sync.
+          this.pendingGameIds.clear();
           break;
         }
         continue;
@@ -900,6 +933,7 @@ export class ArtworkService extends EventEmitter {
       found,
       notFound,
       errors,
+      ...(stoppedBy ? { stoppedBy } : {}),
     };
     this.emit("syncComplete", status);
     this.notifyIfIdle();
