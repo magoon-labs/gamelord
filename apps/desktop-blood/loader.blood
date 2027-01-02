@@ -75,11 +75,13 @@ fn prepare(places: Places, system: str, game: str, news: std.sync.Sink<News>, st
 
 fn exists(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } }
 
+fn core_extension() -> str { if std.os.target() is .MacOs { "dylib" } else { "so" } }
+
 /// An installed core for the system, the preferred one first.
 pub fn find_core(places: Places, system: gamelord_player.systems.System) -> Option<str> needs { std.sys.Fs } {
     for name in system.cores {
         for directory in [places.cores.clone(), places.other_cores.clone()] {
-            let path = "$directory/${name}_libretro.so"
+            let path = "$directory/${name}_libretro.${core_extension()}"
             if exists(path) { return .Some(path) }
         }
     }
@@ -90,8 +92,8 @@ pub fn find_core(places: Places, system: gamelord_player.systems.System) -> Opti
 /// Through curl, because Blood's own TLS isn't meant for real use yet and this fetches a program.
 fn download_core(directory: str, system: gamelord_player.systems.System, news: std.sync.Sink<News>, stop: std.tasks.CancelToken) -> str needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
     let what = "the ${system.name} core"
-    let file = "${system.cores[0]}_libretro.so"
-    let platform = if std.os.host_arch_raw() == .Some(.Aarch64) { "linux/aarch64" } else { "linux/x86_64" }
+    let file = "${system.cores[0]}_libretro.${core_extension()}"
+    let platform = if std.os.target() is .MacOs { "apple/osx/arm64" } else if std.os.host_arch_raw() == .Some(.Aarch64) { "linux/aarch64" } else { "linux/x86_64" }
     let url = "https://buildbot.libretro.com/nightly/$platform/latest/$file.zip"
     let archive = "$directory/$file.zip"
     let _ = news.send(News.Progress { message: "Downloading $what…" })
@@ -204,13 +206,21 @@ fn make_room(directory: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     for i in 0..games.len() { if i + KEPT <= games.len() { std.sys.Fs.remove_tree(games[i].1)? } }
 }
 
+/// The folder a dialog printed. macOS ends it in a slash, which would leave the folder without a name.
+fn picked_path(output: str) -> str {
+    let path = output.trim()
+    if path.len() > 1 && path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() }
+}
+
 /// Asks for a folder in the desktop's own dialog. "" if the user closes it.
 fn pick_folder() -> str needs { std.sys.Process } fails { Problem } {
-    let command = std.sys.command("zenity")
-    for argument in ["--file-selection", "--directory", "--title=Add a folder of games"] { std.sys.arg(mut command, argument) }
+    let mac = std.os.target() is .MacOs
+    let command = std.sys.command(if mac { "osascript" } else { "zenity" })
+    let arguments: Vec<str> = if mac { ["-e", "POSIX path of (choose folder with prompt \"Add a folder of games\")"] } else { ["--file-selection", "--directory", "--title=Add a folder of games"] }
+    for argument in arguments { std.sys.arg(mut command, argument) }
     try {
         let output = std.sys.Process.run_status(command)?
-        if output.status == (std.sys.Exit.Code { code: 0 }) { output.stdout.trim().clone() } else { "" }
+        if output.status == (std.sys.Exit.Code { code: 0 }) { picked_path(output.stdout) } else { "" }
     } catch {
         std.sys.IoError { .. } => fail Problem { message: "Choosing a folder needs the program zenity, which isn't installed." }
     }

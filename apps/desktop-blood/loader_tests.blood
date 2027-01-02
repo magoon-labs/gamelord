@@ -29,7 +29,7 @@ fn zipped(files: Vec<(str, str)>) -> Vec<u8> fails { zip.Error } {
 }
 
 fn install(root: str, directory: str, core: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    gamelord_player.files.replace("$root/$directory/${core}_libretro.so", [1])?
+    gamelord_player.files.replace("$root/$directory/${core}_libretro.${core_extension()}", [1])?
 }
 
 test "a game that can't be prepared says why" {
@@ -66,9 +66,9 @@ test "the preferred core wins, wherever it is" {
         let .Some(nes) = gamelord_player.systems.find("nes") else { return }
         assert find_core(places(root), nes) is .None
         install(root, "cores", "nestopia")?
-        assert find_core(places(root), nes) == .Some("$root/cores/nestopia_libretro.so")
+        assert find_core(places(root), nes) == .Some("$root/cores/nestopia_libretro.${core_extension()}")
         install(root, "other", "fceumm")?
-        assert find_core(places(root), nes) == .Some("$root/other/fceumm_libretro.so")
+        assert find_core(places(root), nes) == .Some("$root/other/fceumm_libretro.${core_extension()}")
     }
 }
 
@@ -129,4 +129,13 @@ test "jobs are done side by side, and stop when the list closes" {
         jobs.release()
         news.release()
     }
+}
+
+test "a picked folder has a name, whether or not the dialog ends it in a slash" {
+    for output in ["/Volumes/Games/SNES/\n", "/Volumes/Games/SNES\n"] {
+        assert picked_path(output) == "/Volumes/Games/SNES"
+        assert gamelord_player.states.file_name(picked_path(output)) == "SNES"
+    }
+    assert picked_path("/\n") == "/"
+    assert picked_path("") == ""
 }

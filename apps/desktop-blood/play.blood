@@ -178,7 +178,7 @@ fn show_error(game: str, message: str) needs { ui.WindowHost } {
 }
 
 pub fn main() -> u8 {
-    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, gamelord_player.host.Libretro, AudioOut, ui.ImageEffectHost, ui.HdrHost, gamelord_player.gamepad.Gamepads } {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, gamelord_player.library.Program, gamelord_player.host.Libretro, AudioOut, ui.ImageEffectHost, ui.HdrHost, gamelord_player.gamepad.Gamepads } {
         let args = std.os.args()
         if args.is_empty() { return gamelord_player.library.run() }
         if args.len() < 2 {
