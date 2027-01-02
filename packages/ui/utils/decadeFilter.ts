@@ -20,7 +20,7 @@ function formatDecadeStart(decadeStart: number): string {
   return `${decadeStart}s`;
 }
 
-/** Formats a game's `releaseDate` into a decade label (e.g. `"80s"`, `"90s"`, `"2000s"`). */
+/** Formats a game's `releaseDate` into a decade label (e.g. `"1980s"`, `"1990s"`, `"2000s"`). */
 export function getDecadeLabel(releaseDate?: string): string | undefined {
   const decadeStart = parseDecadeStart(releaseDate);
   return decadeStart === undefined ? undefined : formatDecadeStart(decadeStart);
