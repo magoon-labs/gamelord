@@ -103,6 +103,7 @@ contextBridge.exposeInMainWorld("gamelord", {
       "game:loaded",
       "game:av-info",
       "game:save-states-supported",
+      "game:core-id",
       "game:disc-info",
       "core:downloadProgress",
       "cheats:downloadProgress",

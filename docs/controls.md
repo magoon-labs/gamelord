@@ -31,6 +31,7 @@ Keyboard keys can't be remapped yet ([#82](https://github.com/magoon-labs/gamelo
 | <kbd>F5</kbd>                 | Save state to the selected slot                              |
 | <kbd>F9</kbd>                 | Load state from the selected slot                            |
 | <kbd>F6</kbd>                 | Open or close the disc swap overlay (multi-disc games only)  |
+| <kbd>F3</kbd>                 | Show or hide live keyboard and controller input              |
 | <kbd>?</kbd> or <kbd>F1</kbd> | Show or hide the controls overlay                            |
 | <kbd>Esc</kbd>                | Close the controls overlay, disc swap overlay or cheat panel |
 

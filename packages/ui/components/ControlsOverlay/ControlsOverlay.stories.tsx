@@ -59,6 +59,7 @@ export const Open: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await expect(canvas.getByTestId("shortcut-F1-?")).toHaveTextContent("F1?Controls");
+    await expect(canvas.getByTestId("shortcut-F3")).toHaveTextContent("F3Input Debug");
     await expect(canvas.queryByTestId("shortcut-F6")).not.toBeInTheDocument();
     await expect(canvas.queryByText("Disc Swap")).not.toBeInTheDocument();
   },

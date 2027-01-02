@@ -51,10 +51,12 @@ function getEffectiveMapping(gamepadId: string): Array<number | null> {
  *
  * Respects user-customized button mappings saved from the Settings > Controllers panel.
  *
- * @returns The number of currently connected gamepads for UI display.
+ * @returns The number of currently connected gamepads for UI display, and the
+ *   button mapping in use for a gamepad index, or null if games ignore it.
  */
 export function useGamepad({ gameInput, gameInputAnalog, enabled }: UseGamepadOptions): {
   connectedCount: number;
+  getMapping: (gamepadIndex: number) => ReadonlyArray<number | null> | null;
 } {
   const [connectedCount, setConnectedCount] = useState(0);
   const previousStatesRef = useRef<Map<number, GamepadButtonState>>(new Map());
@@ -283,5 +285,10 @@ export function useGamepad({ gameInput, gameInputAnalog, enabled }: UseGamepadOp
     };
   }, [pollGamepads, releaseAllButtons]);
 
-  return { connectedCount };
+  const getMapping = useCallback(
+    (gamepadIndex: number) => mappingCacheRef.current.get(gamepadIndex) ?? null,
+    [],
+  );
+
+  return { connectedCount, getMapping };
 }

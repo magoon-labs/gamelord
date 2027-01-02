@@ -8,7 +8,7 @@ interface UseKeyboardInputOptions {
 }
 
 /** True when the event target is a text input (annotation fields, etc.). */
-function isTypingInInput(e: KeyboardEvent): boolean {
+export function isTypingInInput(e: KeyboardEvent): boolean {
   const target = e.target as HTMLElement | null;
   const tag = target?.tagName;
   return tag === "INPUT" || tag === "TEXTAREA" || Boolean(target?.isContentEditable);
