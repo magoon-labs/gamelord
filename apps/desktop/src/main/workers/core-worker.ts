@@ -383,15 +383,21 @@ function startEmulationLoop(): void {
       return;
     }
 
+    // No core frame runs while paused, so there's nothing to time precisely.
+    // Read when the timer fires, since a pause or resume can arrive before it.
+    const waitForFrame = () => {
+      if (!isPaused) {
+        spinUntil(nextFrameTime);
+      }
+    };
+
     if (speedMultiplier > 1) {
       // Fast-forward mode: one batch of core frames per normal frame period.
       // Always go through a timer, even when late, so a core that can't keep
       // up doesn't starve incoming commands such as setSpeed.
       const sleepMs = Math.max(0, nextFrameTime - performance.now() - SPIN_THRESHOLD_MS);
       loopTimer = setTimeout(() => {
-        if (!isPaused) {
-          spinUntil(nextFrameTime);
-        }
+        waitForFrame();
         batchTick();
       }, sleepMs);
       return;
@@ -399,7 +405,7 @@ function startEmulationLoop(): void {
 
     // Normal (1x) mode: precise hybrid sleep+spin timing
     const tick = () => {
-      spinUntil(nextFrameTime);
+      waitForFrame();
       singleTick();
     };
     const sleepMs = nextFrameTime - performance.now() - SPIN_THRESHOLD_MS;

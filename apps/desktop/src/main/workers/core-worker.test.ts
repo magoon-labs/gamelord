@@ -355,6 +355,36 @@ describe("core worker", () => {
     expectWithin(advance(1000).coreFps, 4 * CORE_FPS, 0.03);
   });
 
+  it.each([
+    { speed: 1, display: false },
+    { speed: 1, display: true },
+    { speed: 0.5, display: false },
+  ])(
+    "idles while paused at speed $speed with display: $display, and resumes as before",
+    ({ speed, display }) => {
+      sendCommand({ action: "setSpeed", multiplier: speed });
+      advance(2000, { display });
+      const before = advance(2000, { display });
+
+      sendCommand({ action: "pause" });
+      const paused = advance(1000, { display });
+      expect(paused.coreFps).toBe(0);
+      expect(paused.ticksPerSecond).toBeLessThan(70);
+      // Spinning would read the clock hundreds of times per tick.
+      expect(paused.clockReads).toBeLessThan(1000);
+
+      sendCommand({ action: "resume" });
+      const resumed = advance(2000, { display });
+      expect(before.coreFps).toBeGreaterThan(0);
+      expectWithin(resumed.coreFps, before.coreFps, 0.01);
+      // Locked frames carry the refresh they're meant for, from the first one on.
+      expect(
+        resumed.video.every((message) => "targetTime" in message && !!message.targetTime),
+      ).toBe(display);
+      expect(resumed.missedShare).toBeLessThan(0.01);
+    },
+  );
+
   it("locks to the display again at 1x, without fast-forward's leftover audio", () => {
     advance(2000, { display: true });
     sendCommand({ action: "setSpeed", multiplier: 4 });
