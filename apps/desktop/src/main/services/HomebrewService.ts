@@ -149,8 +149,10 @@ export class HomebrewService {
             }
           }
 
-          // Enrich with manifest metadata and artwork
+          // Enrich with manifest title, metadata, and artwork
+          const title = typeof entry.title === "string" ? entry.title.trim() : "";
           await this.libraryService.updateGame(game.id, {
+            ...(title && { title }),
             ...(coverArt && { coverArt, coverArtAspectRatio }),
             metadata: {
               developer: entry.developer,
