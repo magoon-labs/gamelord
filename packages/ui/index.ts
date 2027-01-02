@@ -25,6 +25,8 @@ export * from "./components/GameDetails";
 export * from "./components/ResumeGameDialog";
 export * from "./components/ArtworkSyncErrorDialog";
 export * from "./components/SystemDisambiguationDialog";
+export * from "./components/SettingRow";
+export * from "./components/ExperimentalSettings";
 export * from "./components/TVStatic";
 export * from "./components/PlatformIcon";
 export { WebGLRenderer, SHADER_PRESETS, SHADER_LABELS } from "./webgl/WebGLRenderer";

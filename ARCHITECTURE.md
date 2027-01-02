@@ -51,6 +51,12 @@ apps/desktop/src/preload.ts   - Renderer API bridge
 
 `CheatPersistenceService.ts` saves which cheats are on in `cheat-config.json`, by code and description rather than list position, because a refresh can move cheats around. Launch and the cheat panel both get their on/off state from its `getDatabaseCheats`. The running core's cheats belong to `CheatSession.ts` in the main process: after every change it clears them all and applies the enabled ones again, because many cores can't switch off a single cheat. The panel only says which cheat changed.
 
+## Feature Flags
+
+To ship something switched off, add it to `FEATURE_FLAGS` in `apps/desktop/src/types/featureFlags.ts`. That file says how to read a flag in each process. Settings > Experimental lists every flag, and is hidden while there are none.
+
+The main process owns the values (`FeatureFlagService.ts`) and sends changes to every open window. The emulation worker gets the values once, when it starts, so mark any flag it reads with `appliesOnNextLaunch`.
+
 ## Supported Cores
 
 - **NES:** fceumm (primary), nestopia, mesen

@@ -32,6 +32,10 @@ vi.mock("../services/ArtworkService");
 vi.mock("../services/CheatDatabaseService");
 vi.mock("../services/CheatPersistenceService");
 vi.mock("../GameWindowManager");
+vi.mock("../../types/featureFlags", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../types/featureFlags")>()),
+  FEATURE_FLAGS: { sample: { name: "Sample", description: "For tests", default: false } },
+}));
 vi.mock("../logger", () => ({
   ipcLog: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
 }));
@@ -384,6 +388,37 @@ describe("IPCHandlers", () => {
     });
   });
 
+  describe("feature flags", () => {
+    const openWindows = (count: number) => {
+      const sends = Array.from({ length: count }, () => vi.fn());
+      vi.mocked(BrowserWindow.getAllWindows).mockReturnValue(
+        sends.map((send) => ({ webContents: { send } }) as unknown as BrowserWindowType),
+      );
+      return sends;
+    };
+
+    it("sends a change to every open window", async () => {
+      const sends = openWindows(2);
+
+      const result = await getHandler("featureFlags:set")(fakeEvent, "sample", true);
+
+      expect(result).toEqual({ success: true });
+      for (const send of sends) {
+        expect(send).toHaveBeenCalledWith("featureFlags:changed", { sample: true });
+      }
+      expect(getHandler("featureFlags:getAll")(fakeEvent)).toEqual({ sample: true });
+    });
+
+    it("reports an unknown flag and sends nothing", async () => {
+      const [send] = openWindows(1);
+
+      const result = await getHandler("featureFlags:set")(fakeEvent, "missing", true);
+
+      expect(result).toEqual({ success: false, error: "Invalid feature flag: missing" });
+      expect(send).not.toHaveBeenCalled();
+    });
+  });
+
   // -----------------------------------------------------------------------
   // 5-6. emulator:launch
   // -----------------------------------------------------------------------
@@ -436,6 +471,7 @@ describe("IPCHandlers", () => {
         discPaths: undefined,
         initialDiscIndex: undefined,
         forceHWSaveStates: true,
+        featureFlags: { sample: false },
       });
       expect(emulatorManagerInstance.setWorkerClient).toHaveBeenCalledWith(workerClientInstance);
       expect(gameWindowManagerInstance.createNativeGameWindow).toHaveBeenCalledWith(
@@ -448,6 +484,27 @@ describe("IPCHandlers", () => {
         undefined,
       );
       expect(result).toEqual({ success: true });
+    });
+
+    it("gives the worker the flag values from when the game is launched", async () => {
+      libraryServiceInstance.getGames.mockReturnValue([fakeGame]);
+      emulatorManagerInstance.getCurrentEmulator.mockReturnValue({
+        hasAutoSave: () => false,
+        getCorePath: () => "/cores/fceumm.dylib",
+        getRomPath: () => fakeGame.romPath,
+        getSystemDir: () => "/bios",
+        getSaveDir: () => "/saves",
+        getSramDir: () => "/saves",
+        getSaveStatesDir: () => "/savestates",
+      });
+      gameWindowManagerInstance.createNativeGameWindow.mockReturnValue({});
+
+      await getHandler("featureFlags:set")(fakeEvent, "sample", true);
+      await getHandler("emulator:launch")(fakeEvent, fakeGame.romPath, "nes");
+
+      expect(workerClientInstance.init).toHaveBeenCalledWith(
+        expect.objectContaining({ featureFlags: { sample: true } }),
+      );
     });
 
     describe("cover art flight", () => {

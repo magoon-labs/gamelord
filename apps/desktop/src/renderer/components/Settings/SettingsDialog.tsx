@@ -14,12 +14,16 @@ import {
   SHADER_LABELS,
   SHADER_PRESETS,
   ControllerConfig,
+  ExperimentalSettings,
+  SectionHeading,
+  SettingRow,
   detectHdrCapabilities,
 } from "@gamelord/ui";
 import {
   Settings,
   Gamepad2,
   FolderOpen,
+  FlaskConical,
   Info,
   SunMoon,
   Sun,
@@ -34,14 +38,16 @@ import {
   Joystick,
   RefreshCw,
 } from "lucide-react";
+import { useFeatureFlagValues } from "../../hooks/useFeatureFlag";
 import { useSfx } from "../../hooks/useSfx";
 import { useControllerConfig } from "../../hooks/useControllerConfig";
 import type { GamelordAPI } from "../../types/global";
+import { FEATURE_FLAGS, type FeatureFlagList } from "../../../types/featureFlags";
 import type { GameSystem } from "../../../types/library";
 
 type ThemeMode = "system" | "dark" | "light";
 
-type SettingsTab = "general" | "emulation" | "controllers" | "library" | "about";
+type SettingsTab = "general" | "emulation" | "controllers" | "library" | "experimental" | "about";
 
 interface SettingsDialogProps {
   open: boolean;
@@ -50,11 +56,23 @@ interface SettingsDialogProps {
   onThemeChange: (mode: ThemeMode) => void;
 }
 
+const FLAG_LIST = Object.entries<FeatureFlagList[string]>(FEATURE_FLAGS);
+
 const TAB_CONFIG: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
   { id: "general", label: "General", icon: <Settings className="h-4 w-4" /> },
   { id: "emulation", label: "Emulation", icon: <Gamepad2 className="h-4 w-4" /> },
   { id: "controllers", label: "Controllers", icon: <Joystick className="h-4 w-4" /> },
   { id: "library", label: "Library", icon: <FolderOpen className="h-4 w-4" /> },
+  // Hidden while there are no feature flags
+  ...(FLAG_LIST.length > 0
+    ? [
+        {
+          id: "experimental" as const,
+          label: "Experimental",
+          icon: <FlaskConical className="h-4 w-4" />,
+        },
+      ]
+    : []),
   { id: "about", label: "About", icon: <Info className="h-4 w-4" /> },
 ];
 
@@ -107,6 +125,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
             {activeTab === "emulation" && <EmulationTab />}
             {activeTab === "controllers" && <ControllersTab />}
             {activeTab === "library" && <LibraryTab />}
+            {activeTab === "experimental" && <ExperimentalTab />}
             {activeTab === "about" && <AboutTab />}
           </div>
         </div>
@@ -114,26 +133,6 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
     </Dialog>
   );
 };
-
-/** Section heading within a settings tab. */
-const SectionHeading: React.FC<{ children: React.ReactNode }> = ({ children }) => (
-  <h3 className="text-sm font-semibold text-foreground mb-3">{children}</h3>
-);
-
-/** Row for a single setting: label on the left, control on the right. */
-const SettingRow: React.FC<{
-  label: string;
-  description?: string;
-  children: React.ReactNode;
-}> = ({ label, description, children }) => (
-  <div className="flex items-center justify-between py-2">
-    <div className="flex-1 min-w-0 pr-4">
-      <div className="text-sm font-medium">{label}</div>
-      {description && <div className="text-xs text-muted-foreground mt-0.5">{description}</div>}
-    </div>
-    <div className="shrink-0">{children}</div>
-  </div>
-);
 
 /** Toggle switch styled as a button. */
 const Toggle: React.FC<{
@@ -634,6 +633,38 @@ const LibraryTab: React.FC = () => {
         )}
       </div>
     </div>
+  );
+};
+
+// ---------------------------------------------------------------------------
+// Experimental Tab
+// ---------------------------------------------------------------------------
+
+const ExperimentalTab: React.FC = () => {
+  const api = (window as unknown as { gamelord: GamelordAPI }).gamelord;
+  const { play: playSfx } = useSfx();
+  const values: Record<string, boolean> = useFeatureFlagValues();
+  const [saveFailed, setSaveFailed] = useState(false);
+
+  // The switch moves when main confirms the change, so it always shows the saved value.
+  const handleChange = async (id: string, enabled: boolean) => {
+    const { success } = await api.featureFlags.set(id, enabled);
+    setSaveFailed(!success);
+    playSfx(success ? (enabled ? "toggleOn" : "toggleOff") : "error");
+  };
+
+  return (
+    <ExperimentalSettings
+      features={FLAG_LIST.map(([id, { appliesOnNextLaunch, description, name }]) => ({
+        id,
+        name,
+        description,
+        appliesOnNextLaunch,
+        enabled: values[id],
+      }))}
+      onChange={(id, enabled) => void handleChange(id, enabled)}
+      error={saveFailed ? "Couldn't save that change. Try again." : undefined}
+    />
   );
 };
 

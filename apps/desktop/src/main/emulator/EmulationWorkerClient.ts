@@ -15,6 +15,7 @@ import {
   RETRO_LOG_ERROR,
 } from "../workers/core-worker-protocol";
 import { libretroLog } from "../logger";
+import type { FeatureFlagValues } from "../../types/featureFlags";
 
 export interface EmulationWorkerInitOptions {
   addonPath: string;
@@ -30,6 +31,7 @@ export interface EmulationWorkerInitOptions {
   initialDiscIndex?: number;
   /** Force-enable save states for HW-render cores (for testing). */
   forceHWSaveStates?: boolean;
+  featureFlags: FeatureFlagValues;
 }
 
 interface PendingRequest {

@@ -76,6 +76,7 @@ const TEST_INIT_OPTIONS = {
   sramDir: "/saves",
   saveStatesDir: "/savestates",
   addonPath: "/native/gamelord_libretro.node",
+  featureFlags: {},
 };
 
 /** Simulate the worker sending a message to the main process. */
