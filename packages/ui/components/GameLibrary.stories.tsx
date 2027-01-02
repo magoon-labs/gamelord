@@ -578,6 +578,58 @@ export const FilterChips: Story = {
   },
 };
 
+/**
+ * The decade Select lists distinct release decades chronologically ("1980s",
+ * "1990s", "2000s") and narrows the grid to matching games.
+ */
+export const FilterByDecade: Story = {
+  args: {
+    games: [
+      { ...sampleGames[0], releaseDate: "1985-10-18" },
+      { ...sampleGames[1], releaseDate: "1986-02-21" },
+      { ...sampleGames[2], releaseDate: "1991" },
+      { ...sampleGames[3], releaseDate: "1994-03-19" },
+      { ...sampleGames[4], releaseDate: "2001-11-18" },
+      { ...sampleGames[5] },
+    ],
+    onPlayGame() {
+      /* storybook action placeholder */
+    },
+  },
+  decorators: [
+    (Story) => (
+      <div className="p-8 bg-background min-h-screen">
+        <Story />
+      </div>
+    ),
+  ],
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const cardTitles = () => getCardTitles(canvasElement);
+    const decadeTrigger = canvas.getByRole("combobox", { name: "Filter by decade" });
+
+    await expect(cardTitles()).toHaveLength(6);
+
+    await userEvent.click(decadeTrigger);
+    const options = await within(document.body).findAllByRole("option");
+    await expect(options.map((option) => option.textContent)).toEqual([
+      "All Eras",
+      "1980s",
+      "1990s",
+      "2000s",
+    ]);
+    await userEvent.click(within(document.body).getByRole("option", { name: "1990s" }));
+
+    await waitFor(() => expect(cardTitles()).toEqual(["Sonic the Hedgehog", "Super Metroid"]));
+    const decadeChip = canvas.getByRole("button", { name: "Remove 1990s filter" });
+    await expect(decadeChip).toBeInTheDocument();
+
+    await userEvent.click(decadeChip);
+    await expect(decadeTrigger).toHaveTextContent("All Eras");
+    await waitFor(() => expect(cardTitles()).toHaveLength(6));
+  },
+};
+
 export const Empty: Story = {
   args: {
     games: [],

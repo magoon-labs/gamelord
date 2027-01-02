@@ -4,6 +4,7 @@ import { Input } from "./ui/input";
 import { Button } from "./ui/button";
 import { ActiveFilterChips, type ActiveFilter } from "./ActiveFilterChips";
 import { GenreFilterSelect } from "./GenreFilterSelect";
+import { DecadeFilterSelect } from "./DecadeFilterSelect";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { Search, Filter, Grid, List, Heart, Disc2 } from "lucide-react";
 import { cn } from "../utils";
@@ -52,6 +53,7 @@ import { modifierKey } from "../hooks/usePlatform";
 import { ROW_HEIGHT, MOSAIC_GAP, computeCardWidth } from "../utils/mosaicGrid";
 import { computeRowLayout } from "../utils/mosaicLayout";
 import { ALL_GENRES, filterByGenre, getGenres } from "../utils/genreFilter";
+import { ALL_DECADES, filterByDecade, getDecades } from "../utils/decadeFilter";
 import { searchByTitle } from "../utils/titleSearch";
 
 /** Threshold: lists larger than this use virtualized rendering. */
@@ -144,6 +146,7 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedPlatform, setSelectedPlatform] = useState<string>("all");
   const [selectedGenre, setSelectedGenre] = useState<string>(ALL_GENRES);
+  const [selectedDecade, setSelectedDecade] = useState<string>(ALL_DECADES);
   const [sortBy, setSortBy] = useState<SortBy>("title");
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
@@ -158,6 +161,7 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
   }, [games]);
 
   const genres = useMemo(() => getGenres(games), [games]);
+  const decades = useMemo(() => getDecades(games), [games]);
 
   const activeFilters = useMemo(() => {
     const filters: Array<ActiveFilter> = [];
@@ -175,6 +179,13 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
         onRemove: () => setSelectedGenre(ALL_GENRES),
       });
     }
+    if (selectedDecade !== ALL_DECADES) {
+      filters.push({
+        key: `decade:${selectedDecade}`,
+        label: selectedDecade,
+        onRemove: () => setSelectedDecade(ALL_DECADES),
+      });
+    }
     if (showFavoritesOnly) {
       filters.push({
         key: "favorites",
@@ -183,7 +194,7 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
       });
     }
     return filters;
-  }, [selectedPlatform, selectedGenre, showFavoritesOnly]);
+  }, [selectedPlatform, selectedGenre, selectedDecade, showFavoritesOnly]);
 
   // Filter and sort games. Search runs in its own memo below, so a keystroke
   // re-scores titles without re-sorting the library.
@@ -197,6 +208,9 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
 
     // Genre filter
     filtered = filterByGenre(filtered, selectedGenre);
+
+    // Decade filter
+    filtered = filterByDecade(filtered, selectedDecade);
 
     // Favorites filter
     if (showFavoritesOnly) {
@@ -273,7 +287,7 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
     }
 
     return filtered;
-  }, [games, selectedPlatform, selectedGenre, sortBy, showFavoritesOnly]);
+  }, [games, selectedPlatform, selectedGenre, selectedDecade, sortBy, showFavoritesOnly]);
 
   // Fuzzy title search: best match first, ties keep the selected sort.
   const filteredGames = useMemo(
@@ -434,7 +448,7 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
   const [enterGeneration, setEnterGeneration] = useState(0);
 
   useEffect(() => {
-    const filterKey = `${searchQuery}|${selectedPlatform}|${selectedGenre}|${sortBy}|${showFavoritesOnly}`;
+    const filterKey = `${searchQuery}|${selectedPlatform}|${selectedGenre}|${selectedDecade}|${sortBy}|${showFavoritesOnly}`;
     if (filterKey !== prevFilterKeyRef.current) {
       const isInitial = prevFilterKeyRef.current === "";
       prevFilterKeyRef.current = filterKey;
@@ -447,6 +461,7 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
     searchQuery,
     selectedPlatform,
     selectedGenre,
+    selectedDecade,
     sortBy,
     showFavoritesOnly,
     isLargeList,
@@ -539,6 +554,12 @@ export const GameLibrary: React.FC<GameLibraryProps> = ({
               genres={genres}
               onValueChange={setSelectedGenre}
               value={selectedGenre}
+            />
+
+            <DecadeFilterSelect
+              decades={decades}
+              onValueChange={setSelectedDecade}
+              value={selectedDecade}
             />
 
             <Select onValueChange={(value) => setSortBy(value as SortBy)} value={sortBy}>
