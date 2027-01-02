@@ -1,0 +1,125 @@
+/// When to emulate the next frame: just before a display refresh when the display's rate is close to
+/// the game's, or else on the game's own clock. On its own clock, a 60.1 fps game on a 60 Hz display
+/// makes frames faster than they're shown, and every button press waits behind the ones in line.
+/// The Electron app does the same in `display-lock.ts`.
+namespace gamelord_player.pacing
+
+/// The display under the window, from `display_mac.m`. Linux has no source yet and reports 0.
+pub extern service DisplayClock {
+    fn refreshed_at() -> u64 = "gl_display_refreshed_at"
+    fn period() -> u64 = "gl_display_period"
+    fn shown_after() -> u64 = "gl_display_shown_after"
+}
+
+/// The latest refresh, in ns on the runner's clock, and the time between two, where 0 means unknown.
+@derive(Copy)
+pub struct Display {
+    refreshed_ns: u64
+    period_ns: u64
+    /// How long the latest frame to be seen took from being drawn, or 0 if that's unknown.
+    shown_ns: u64 = 0
+}
+
+pub fn display() -> Display needs { DisplayClock } { Display { refreshed_ns: DisplayClock.refreshed_at(), period_ns: DisplayClock.period(), shown_ns: DisplayClock.shown_after() } }
+
+/// Time a frame needs, beyond its emulation, to be drawn and reach the display.
+const MARGIN_NS: u64 = 4000000
+/// How much of that can be lost before the frame is taken to miss its refresh.
+const SPARE_NS: u64 = 2500000
+/// The most that usual lateness adds to the margin. A stall beyond it is no reason to start early.
+const MAX_LATE_NS: u64 = 3000000
+/// Frames in a row that must wait behind another before a refresh goes without a new one. It doubles
+/// each time, in case that doesn't help, and comes back down while nothing waits.
+const PATIENCE: u64 = 30
+const MAX_PATIENCE: u64 = 1920
+/// Without a refresh for this many periods, the window is hidden or the display asleep.
+const STALE_PERIODS: u64 = 4
+
+@derive(Copy)
+pub struct Pacer {
+    /// How long the game wants a frame to last.
+    frame_ns: u64
+    /// How long emulating a frame has been taking.
+    cost_ns: u64 = 0
+    /// How late frames have been starting, because the system wakes the player late.
+    late_ns: u64 = 0
+    /// The refresh the latest frame was meant for, or 0 on the game's own clock.
+    aim_ns: u64 = 0
+    /// Frames in a row that waited behind another for the display.
+    waited: u64 = 0
+    patience: u64 = PATIENCE
+}
+
+/// A rise counts at once and is forgotten slowly.
+fn peak(held: u64, latest: u64) -> u64 { if latest > held { latest } else { held - (held - latest) / 64 } }
+
+fn Pacer.margin(p: Pacer) -> u64 { MARGIN_NS + p.cost_ns + p.late_ns }
+
+/// Learns from the time the latest frame took.
+pub fn Pacer.took(mut p: Pacer, ns: u64) { p.cost_ns = peak(p.cost_ns, ns) }
+
+/// Whether frames have been waiting behind another for so long that one refresh should go without.
+/// A frame that doesn't wait is seen at the refresh it's for, or at the one after that in a window.
+fn Pacer.behind(mut p: Pacer, display: Display, slot: u64) -> bool {
+    if display.shown_ns <= p.margin() + display.period_ns + slot / 2 {
+        p.waited = 0
+        p.patience = std.num.max(p.patience - 1, PATIENCE)
+        return false
+    }
+    p.waited += 1
+    if p.waited < p.patience { return false }
+    p.waited = 0
+    p.patience = std.num.min(p.patience * 2, MAX_PATIENCE)
+    true
+}
+
+/// How many refreshes each frame lasts, or 0 to keep the game's own clock: if the rates are more than
+/// 1% apart, or a frame takes over three quarters of its time, so that the display's would be missed.
+fn Pacer.refreshes(p: Pacer, display: Display, now_ns: u64) -> u64 {
+    let period = display.period_ns
+    if period == 0 || now_ns > display.refreshed_ns + STALE_PERIODS * period { return 0 }
+    let count = (p.frame_ns + period / 2) / period
+    let slot = count * period
+    let apart = if slot > p.frame_ns { slot - p.frame_ns } else { p.frame_ns - slot }
+    if count == 0 || apart * 100 > p.frame_ns || p.margin() * 4 > slot * 3 { 0 } else { count }
+}
+
+/// When to start the frame after the one that was due at `due_ns` and starts now.
+pub fn Pacer.next(mut p: Pacer, display: Display, due_ns: u64, now_ns: u64) -> u64 {
+    let late = now_ns - std.num.min(due_ns, now_ns)
+    let count = p.refreshes(display, now_ns)
+    if count == 0 {
+        p.aim_ns = 0
+        p.waited = 0
+        // After a long stall, resynchronize instead of fast-forwarding to catch up.
+        return if late > p.frame_ns * 4 { now_ns + p.frame_ns } else { due_ns + p.frame_ns }
+    }
+    let slot = count * display.period_ns
+    let wanted = if p.aim_ns == 0 {
+        now_ns + p.margin() + slot
+    } else {
+        // A frame that misses its refresh takes the next one's, where another would have to wait
+        // behind it, and so would every frame after that.
+        let spare = p.late_ns + SPARE_NS
+        let missed = if late > spare { 1 + (late - spare) / slot } else { 0 }
+        p.aim_ns + slot * (1 + missed + if p.behind(display, slot) { 1 } else { 0 })
+    }
+    p.late_ns = peak(p.late_ns, std.num.min(late, MAX_LATE_NS))
+    let ahead = (wanted + display.period_ns / 2 - std.num.min(display.refreshed_ns, wanted)) / display.period_ns
+    p.aim_ns = display.refreshed_ns + ahead * display.period_ns
+    p.aim_ns - p.margin()
+}
+
+/// How many frames to emulate now, at normal speed. Usually 1, but a refresh that went without a new
+/// frame also went without its sound, so make up for it before the `queued` samples run out.
+pub fn Pacer.runs(p: Pacer, queued: u32, low: u32) -> u32 { if p.aim_ns > 0 && queued < low { 2 } else { 1 } }
+
+/// How fast to play the game's sound, where 1.0 is as recorded, so that it lasts as long as its frames
+/// do. `queued` samples wait to be heard and `wanted` should: the sound card's clock is not quite the
+/// display's, so this leans a little towards the right number.
+pub fn Pacer.sound_speed(p: Pacer, display: Display, now_ns: u64, queued: u32, wanted: u32) -> f64 {
+    let count = p.refreshes(display, now_ns)
+    if count == 0 || wanted == 0 { return 1.0 }
+    let off = (queued.to_f64() - wanted.to_f64()) / wanted.to_f64()
+    p.frame_ns.to_f64() / (count * display.period_ns).to_f64() * (1.0 + std.num.clamp(off, -1.0, 1.0) * 0.002)
+}
