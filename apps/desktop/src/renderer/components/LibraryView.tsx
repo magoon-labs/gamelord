@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from "react"
 import {
   GameLibrary,
   Button,
+  COMPLETION_STATUS_OPTIONS,
   Badge,
   Input,
   AlertDialog,
@@ -22,8 +23,9 @@ import {
   type GameCardMenuItem,
   type ArtworkSyncPhase,
   type CommandAction,
+  type CompletionStatus,
 } from "@gamelord/ui";
-import { Plus, FolderOpen, RefreshCw, ImageDown, X } from "lucide-react";
+import { Check, Plus, FolderOpen, RefreshCw, ImageDown, X } from "lucide-react";
 import type { Game as AppGame, GameSystem } from "../../types/library";
 import type { ArtworkProgress } from "../../types/artwork";
 import type { GamelordAPI } from "../types/global";
@@ -639,6 +641,31 @@ export const LibraryView: React.FC<{
     [idToGame, api, playSfx],
   );
 
+  const handleSetCompletionStatus = useCallback(
+    (uiGame: UiGame, completionStatus: CompletionStatus) => {
+      // Optimistic in-place update so filters and card menus reflect the new status immediately.
+      setGames((prev) => prev.map((g) => (g.id === uiGame.id ? { ...g, completionStatus } : g)));
+      api.library.updateGame(uiGame.id, { completionStatus });
+    },
+    [api],
+  );
+
+  const mergedGetMenuItems = useCallback(
+    (uiGame: UiGame): Array<GameCardMenuItem> => {
+      const parentItems = getMenuItems?.(uiGame) ?? [];
+      const statusItems: Array<GameCardMenuItem> = COMPLETION_STATUS_OPTIONS.map((option) => {
+        const isActive = (uiGame.completionStatus ?? "not_started") === option.value;
+        return {
+          label: `Status: ${option.label}`,
+          icon: <Check className={cn("h-4 w-4", !isActive && "opacity-0")} />,
+          onClick: () => handleSetCompletionStatus(uiGame, option.value),
+        };
+      });
+      return [...statusItems, ...parentItems];
+    },
+    [getMenuItems, handleSetCompletionStatus],
+  );
+
   const filteredGames = useMemo(
     () => (selectedSystem ? games.filter((game) => game.systemId === selectedSystem) : games),
     [games, selectedSystem],
@@ -729,6 +756,7 @@ export const LibraryView: React.FC<{
           playTime: game.playTime,
           rating: game.metadata?.rating,
           favorite: game.favorite,
+          completionStatus: game.completionStatus,
           discGroup: game.discGroup,
           discNumber: game.discNumber,
           discTotal: game.discTotal,
@@ -768,6 +796,7 @@ export const LibraryView: React.FC<{
         playTime: game.playTime,
         rating: game.metadata?.rating,
         favorite: game.favorite,
+        completionStatus: game.completionStatus,
         discGroup: game.discGroup,
         discNumber: game.discNumber,
         discTotal: game.discTotal,
@@ -952,7 +981,7 @@ export const LibraryView: React.FC<{
             games={uiGames}
             onPlayGame={handlePlayUiGame}
             onGameOptions={handleUiGameOptions}
-            getMenuItems={getMenuItems}
+            getMenuItems={mergedGetMenuItems}
             onToggleFavorite={handleToggleFavorite}
             artworkSyncStore={artworkSyncStore}
             airborneGameId={airborneGameId}

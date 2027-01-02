@@ -52,6 +52,8 @@ export interface GameSystem {
   shortName: string;
 }
 
+export type CompletionStatus = "not_started" | "in_progress" | "completed" | "abandoned";
+
 export interface Game {
   /**
    * Timestamp (ms since epoch) when artwork sync determined no artwork is available
@@ -60,6 +62,7 @@ export interface Game {
    * Cleared when artwork is successfully downloaded (e.g. via force sync).
    */
   artworkNotFound?: number;
+  completionStatus?: CompletionStatus;
   coverArt?: string;
   /** Width / height ratio of the downloaded cover art (e.g. 0.714 for a 3:4.2 box). */
   coverArtAspectRatio?: number;

@@ -578,6 +578,52 @@ export const FilterChips: Story = {
   },
 };
 
+/**
+ * The completion status Select narrows the library to matching games (with
+ * untagged games treated as "Not Started").
+ */
+export const FilterByCompletionStatus: Story = {
+  args: {
+    games: [
+      { ...sampleGames[0] },
+      { ...sampleGames[1], completionStatus: "not_started" },
+      { ...sampleGames[2], completionStatus: "in_progress" },
+      { ...sampleGames[3], completionStatus: "completed" },
+      { ...sampleGames[4], completionStatus: "abandoned" },
+      { ...sampleGames[5], completionStatus: "completed" },
+    ],
+    onPlayGame() {
+      /* storybook action placeholder */
+    },
+  },
+  decorators: [
+    (Story) => (
+      <div className="p-8 bg-background min-h-screen">
+        <Story />
+      </div>
+    ),
+  ],
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const cardTitles = () => getCardTitles(canvasElement);
+    const statusTrigger = canvas.getByRole("combobox", {
+      name: "Filter by completion status",
+    });
+
+    await expect(cardTitles()).toHaveLength(6);
+
+    await chooseOption(statusTrigger, "Completed");
+    await waitFor(() => expect(cardTitles()).toEqual(["Street Fighter II", "Super Metroid"]));
+
+    const statusChip = canvas.getByRole("button", { name: "Remove Completed filter" });
+    await expect(statusChip).toBeInTheDocument();
+
+    await userEvent.click(statusChip);
+    await expect(statusTrigger).toHaveTextContent("All Statuses");
+    await waitFor(() => expect(cardTitles()).toHaveLength(6));
+  },
+};
+
 export const Empty: Story = {
   args: {
     games: [],
