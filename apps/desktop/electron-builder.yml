@@ -20,6 +20,12 @@ extraResources:
 
 afterPack: build/afterPack.js
 
+# macOS and Linux. Windows registers the scheme when the app starts (main.ts).
+protocols:
+  - name: GameLord
+    schemes:
+      - gamelord
+
 toolsets:
   # Static AppImage runtime: runs without libfuse2, which many current
   # distros (Arch, Fedora, Ubuntu 24.04+) no longer install by default.

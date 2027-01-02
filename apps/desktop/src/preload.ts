@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, type Rectangle } from "electron";
+import { LINK_LAUNCH_REQUESTED_CHANNEL } from "./types/deepLinks";
 import { SENTRY_ENABLED_ARG } from "./types/sentry";
 import { GAME_FRAME_PORT_MESSAGE } from "./types/gameFramePort";
 import { REDUCED_MOTION_ARG } from "./types/launchFlight";
@@ -117,6 +118,7 @@ contextBridge.exposeInMainWorld("gamelord", {
       "game:prepare-close",
       "game:emulation-error",
       "game:ready-for-boot",
+      LINK_LAUNCH_REQUESTED_CHANNEL,
       "launch-flight:start",
       "launch-flight:locate-card",
       "launch-flight:airborne",
@@ -214,6 +216,13 @@ contextBridge.exposeInMainWorld("gamelord", {
 
   // The OS reduced motion setting when this window opened, for game windows only.
   prefersReducedMotion: process.argv.includes(REDUCED_MOTION_ARG),
+
+  // gamelord:// links
+  deepLinks: {
+    getLaunchRequest: () => ipcRenderer.invoke("deep-link:get-launch-request"),
+    answerLaunchRequest: (accepted: boolean) =>
+      ipcRenderer.invoke("deep-link:answer-launch-request", accepted),
+  },
 
   // Auto-updates
   updates: {

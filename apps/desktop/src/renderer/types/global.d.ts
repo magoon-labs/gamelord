@@ -5,6 +5,7 @@ import type {
   CheatEntry,
   GameCheatState,
 } from "../../types/library";
+import type { LinkLaunchRequest } from "../../types/deepLinks";
 
 export interface SaveStateMetadata {
   slot: number;
@@ -148,6 +149,13 @@ export interface GamelordAPI {
     clearCredentials: () => Promise<{ success: boolean; error?: string }>;
     isCredentialPromptDismissed: () => Promise<boolean>;
     dismissCredentialPrompt: () => Promise<{ success: boolean }>;
+  };
+
+  // gamelord:// links
+  deepLinks: {
+    getLaunchRequest: () => Promise<LinkLaunchRequest | null>;
+    /** Resolves once any running games are closed, when accepted. */
+    answerLaunchRequest: (accepted: boolean) => Promise<void>;
   };
 
   // Auto-updates

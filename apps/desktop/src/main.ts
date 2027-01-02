@@ -11,6 +11,7 @@ import {
 import path from "node:path";
 import { setupAppMenu } from "./main/appMenu";
 import { createArtworkProtocolHandler } from "./main/artworkProtocol";
+import { DEEP_LINK_SCHEME, type DeepLinks, findDeepLink } from "./main/deepLinks";
 import { registerDemoRecorderCapture } from "./main/demoRecorder";
 import { IPCHandlers } from "./main/ipc/handlers";
 import { mainLog } from "./main/logger";
@@ -34,6 +35,41 @@ app.setName("GameLord");
 // Initialize IPC handlers
 let ipcHandlers: IPCHandlers;
 let autoUpdaterService: AutoUpdaterService | null = null;
+let libraryWindow: BrowserWindow | null = null;
+
+// Dev builds skip the lock and the gamelord:// scheme, because several run side by side.
+const isSecondInstance = app.isPackaged && !app.requestSingleInstanceLock();
+if (isSecondInstance) {
+  app.quit();
+}
+
+let deepLinks: DeepLinks | null = null;
+/** The link the app was started with, until it can be opened. */
+let startupLink = app.isPackaged ? findDeepLink(process.argv) : undefined;
+
+const openDeepLink = (url: string) => {
+  if (deepLinks) {
+    void deepLinks.open(url);
+  } else {
+    startupLink = url;
+  }
+};
+
+// macOS sends links as events, including the one that starts the app.
+app.on("open-url", (event, url) => {
+  event.preventDefault();
+  openDeepLink(url);
+});
+
+// On Windows and Linux, opening a link starts a second copy, which hands over its arguments.
+app.on("second-instance", (_event, argv) => {
+  const url = findDeepLink(argv);
+  if (url) {
+    openDeepLink(url);
+  } else {
+    showLibrary();
+  }
+});
 
 const createWindow = () => {
   const savedBounds = getSavedWindowBounds();
@@ -91,6 +127,11 @@ const createWindow = () => {
     shown = true;
     mainWindow.show();
   };
+  libraryWindow = mainWindow;
+  mainWindow.on("closed", () => {
+    libraryWindow = null;
+    deepLinks?.dismiss();
+  });
   ipcMain.once("app:contentReady", showOnce);
   mainWindow.on("ready-to-show", () => {
     setTimeout(showOnce, 3000);
@@ -129,12 +170,32 @@ const createWindow = () => {
   if (process.env.OPEN_DEV_TOOLS || process.argv.includes("--dev-tools")) {
     mainWindow.webContents.openDevTools({ mode: "detach" });
   }
+  return mainWindow;
+};
+
+/** Opens the library window, or brings it to the front. */
+const showLibrary = () => {
+  if (!libraryWindow) {
+    return createWindow();
+  }
+  if (libraryWindow.isMinimized()) {
+    libraryWindow.restore();
+  }
+  // While it loads, it stays hidden until its content is ready.
+  if (libraryWindow.isVisible()) {
+    libraryWindow.focus();
+  }
+  return libraryWindow;
 };
 
 // This method will be called when Electron has finished
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
 app.on("ready", () => {
+  if (isSecondInstance) {
+    return;
+  }
+
   // Set the Dock icon in dev mode. In production, electron-builder embeds icon.icns
   // in the app bundle automatically. In dev mode, Electron shows its default icon
   // unless we set it explicitly.
@@ -194,6 +255,15 @@ app.on("ready", () => {
   ipcHandlers = new IPCHandlers(preloadPath);
   setupAppMenu();
   createWindow();
+
+  deepLinks = ipcHandlers.createDeepLinks(showLibrary);
+  if (startupLink) {
+    openDeepLink(startupLink);
+  }
+  // The macOS and Linux packages declare the scheme themselves (electron-builder.yml).
+  if (app.isPackaged && process.platform === "win32") {
+    app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME);
+  }
 
   // Start auto-updater in production builds only. In dev mode the
   // updater has no packaged app to diff against and would error.

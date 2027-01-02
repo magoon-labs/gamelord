@@ -10,6 +10,7 @@ import { CheatDatabaseService } from "../services/CheatDatabaseService";
 import { CheatPersistenceService } from "../services/CheatPersistenceService";
 import { CheatSession } from "../services/CheatSession";
 import { ScreenScraperError } from "../services/ScreenScraperClient";
+import { DeepLinks } from "../deepLinks";
 import { GameWindowManager } from "../GameWindowManager";
 import type { LaunchFlight } from "../launchFlight";
 import type { AutoUpdaterService } from "../services/AutoUpdaterService";
@@ -90,6 +91,10 @@ export class IPCHandlers {
           window.webContents.send("library:homebrewImported");
         }
       });
+  }
+
+  createDeepLinks(showLibrary: () => BrowserWindow): DeepLinks {
+    return new DeepLinks(this.libraryService, this.gameWindowManager, showLibrary);
   }
 
   private setupHandlers(): void {

@@ -21,6 +21,7 @@ apps/desktop/native/src/
 
 apps/desktop/src/main/
 ├── GameWindowManager.ts      - Game window lifecycle, frame/audio forwarding to renderer
+├── deepLinks.ts              - Parses gamelord:// links and holds a launch until the user confirms it
 ├── launchFlight.ts           - Short-lived window that flies cover art from the library to the game window
 ├── emulator/
 │   ├── EmulatorCore.ts       - Abstract base class
@@ -44,6 +45,10 @@ packages/ui/webgl/            - WebGL renderer and shader presets
 
 apps/desktop/src/preload.ts   - Renderer API bridge
 ```
+
+## Links
+
+Packaged builds open `gamelord://library` and `gamelord://launch/<gameId>`. Any web page can open these links, so `deepLinks.ts` accepts only those exact forms and takes nothing from a link but an ID that matches a library game. The library window always asks before launching. Dev builds neither register the scheme nor take the single-instance lock. macOS and Linux declare the scheme in `electron-builder.yml`, and Windows registers it when the app starts.
 
 ## Cheat Databases
 
