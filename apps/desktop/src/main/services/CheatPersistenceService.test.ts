@@ -9,7 +9,6 @@ vi.mock("../logger", () => ({ libraryLog: { warn: vi.fn() } }));
 
 // Must import after mocks are set up
 import type { CheatEntry } from "../../types/library";
-import type { CheatDatabaseService } from "./CheatDatabaseService";
 import { CheatPersistenceService } from "./CheatPersistenceService";
 
 // Mock fs for controlled testing
@@ -53,10 +52,10 @@ function restart(): void {
   service = new CheatPersistenceService();
 }
 
-/** The cheats applied when a game launches with this database list. */
-function launch(cheats: Array<Cheat>): Array<{ index: number; code: string }> {
-  const database = { getCheatsForGame: () => entries(cheats) } as unknown as CheatDatabaseService;
-  return service.getEnabledCheats("game-1", database, "nes", "Game.nes");
+/** The codes applied when a game launches with this database list. */
+function launch(cheats: Array<Cheat>): Array<string> {
+  service.getDatabaseCheats("game-1", entries(cheats));
+  return service.getEnabledCodes("game-1");
 }
 
 /** Which cheats the panel shows as on with this database list. */
@@ -103,7 +102,7 @@ describe("CheatPersistenceService", () => {
 
       restart();
 
-      expect(launch([TIME, LIVES, JUMP])).toEqual([{ index: 2, code: JUMP.code }]);
+      expect(launch([TIME, LIVES, JUMP])).toEqual([JUMP.code]);
     });
 
     it("marks the same cheats in the panel as it applies at launch", () => {
@@ -128,7 +127,7 @@ describe("CheatPersistenceService", () => {
       expect(launch([JUMP])).toEqual([]);
 
       restart();
-      expect(launch([JUMP, LIVES])).toEqual([{ index: 1, code: LIVES.code }]);
+      expect(launch([JUMP, LIVES])).toEqual([LIVES.code]);
     });
 
     it("keeps a removed cheat's entry when another cheat is toggled", () => {
@@ -169,7 +168,7 @@ describe("CheatPersistenceService", () => {
 
       expect(panel([LIVES, sameCode])).toEqual([false, true]);
       expect(panel([JUMP, sameCode, LIVES])).toEqual([false, true, false]);
-      expect(launch([LIVES, sameCode])).toEqual([{ index: 1, code: LIVES.code }]);
+      expect(launch([LIVES, sameCode])).toEqual([LIVES.code]);
     });
 
     it("switches off one of two cheats with the same code", () => {
@@ -206,17 +205,14 @@ describe("CheatPersistenceService", () => {
       expect(() => service.setCheatEnabled("game-1", 1, true)).toThrow("No cheat at position 1");
     });
 
-    it("applies custom cheats in the slots after the database cheats", () => {
+    it("applies custom cheats after the database cheats", () => {
       service.addCustomCheat("game-1", "Off", "XXX");
       service.addCustomCheat("game-1", "On", "YYY");
       service.setCustomCheatEnabled("game-1", 0, false);
       launch([LIVES, JUMP]);
       service.setCheatEnabled("game-1", 0, true);
 
-      expect(launch([LIVES, JUMP])).toEqual([
-        { index: 0, code: LIVES.code },
-        { index: 3, code: "YYY" },
-      ]);
+      expect(launch([LIVES, JUMP])).toEqual([LIVES.code, "YYY"]);
     });
 
     describe("with positions saved by an older version", () => {
@@ -230,10 +226,7 @@ describe("CheatPersistenceService", () => {
       });
 
       it("converts them using the first list it reads", () => {
-        expect(launch([LIVES, JUMP])).toEqual([
-          { index: 1, code: JUMP.code },
-          { index: 2, code: custom.code },
-        ]);
+        expect(launch([LIVES, JUMP])).toEqual([JUMP.code, custom.code]);
 
         restart();
 
@@ -249,7 +242,7 @@ describe("CheatPersistenceService", () => {
       });
 
       it("keeps them until there's a list to convert with", () => {
-        expect(launch([])).toEqual([{ index: 0, code: custom.code }]);
+        expect(launch([])).toEqual([custom.code]);
         service.addCustomCheat("game-1", "Another", "DEF");
 
         restart();

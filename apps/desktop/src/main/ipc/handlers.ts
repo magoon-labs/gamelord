@@ -8,6 +8,7 @@ import { ArtworkService } from "../services/ArtworkService";
 import { HomebrewService } from "../services/HomebrewService";
 import { CheatDatabaseService } from "../services/CheatDatabaseService";
 import { CheatPersistenceService } from "../services/CheatPersistenceService";
+import { CheatSession } from "../services/CheatSession";
 import { ScreenScraperError } from "../services/ScreenScraperClient";
 import { GameWindowManager } from "../GameWindowManager";
 import type { LaunchFlight } from "../launchFlight";
@@ -34,6 +35,8 @@ export class IPCHandlers {
   private gameWindowManager: GameWindowManager;
   private cheatDatabaseService: CheatDatabaseService;
   private cheatPersistenceService: CheatPersistenceService;
+  /** The cheats of the game launched last. */
+  private cheatSession: CheatSession | null = null;
   private autoUpdater: AutoUpdaterService | null = null;
   private pendingResumeDialogs = new Map<string, (response: ResumeDialogResponse) => void>();
   /**
@@ -508,37 +511,6 @@ export class IPCHandlers {
       }
     });
 
-    ipcMain.handle(
-      "cheats:set",
-      async (event: IpcMainInvokeEvent, index: number, enabled: boolean, code: string) => {
-        try {
-          const workerClient = this.emulatorManager.getWorkerClient();
-          if (!workerClient) {
-            return { success: false, error: "No emulator running" };
-          }
-          await workerClient.cheatSet(index, enabled, code);
-          return { success: true };
-        } catch (error) {
-          ipcLog.error("Failed to set cheat:", error);
-          return { success: false, error: errorMessage(error) };
-        }
-      },
-    );
-
-    ipcMain.handle("cheats:reset", async () => {
-      try {
-        const workerClient = this.emulatorManager.getWorkerClient();
-        if (!workerClient) {
-          return { success: false, error: "No emulator running" };
-        }
-        await workerClient.cheatReset();
-        return { success: true };
-      } catch (error) {
-        ipcLog.error("Failed to reset cheats:", error);
-        return { success: false, error: errorMessage(error) };
-      }
-    });
-
     ipcMain.handle("cheats:getGameState", async (event: IpcMainInvokeEvent, gameId: string) => {
       try {
         const state = this.cheatPersistenceService.getGameState(gameId);
@@ -552,7 +524,9 @@ export class IPCHandlers {
       "cheats:toggleCheat",
       async (event: IpcMainInvokeEvent, gameId: string, index: number, enabled: boolean) => {
         try {
-          this.cheatPersistenceService.setCheatEnabled(gameId, index, enabled);
+          await this.changeCheats(gameId, () =>
+            this.cheatPersistenceService.setCheatEnabled(gameId, index, enabled),
+          );
           return { success: true };
         } catch (error) {
           return { success: false, error: errorMessage(error) };
@@ -564,7 +538,9 @@ export class IPCHandlers {
       "cheats:toggleCustomCheat",
       async (event: IpcMainInvokeEvent, gameId: string, customIndex: number, enabled: boolean) => {
         try {
-          this.cheatPersistenceService.setCustomCheatEnabled(gameId, customIndex, enabled);
+          await this.changeCheats(gameId, () =>
+            this.cheatPersistenceService.setCustomCheatEnabled(gameId, customIndex, enabled),
+          );
           return { success: true };
         } catch (error) {
           return { success: false, error: errorMessage(error) };
@@ -576,7 +552,9 @@ export class IPCHandlers {
       "cheats:addCustomCheat",
       async (event: IpcMainInvokeEvent, gameId: string, description: string, code: string) => {
         try {
-          this.cheatPersistenceService.addCustomCheat(gameId, description, code);
+          await this.changeCheats(gameId, () =>
+            this.cheatPersistenceService.addCustomCheat(gameId, description, code),
+          );
           return { success: true };
         } catch (error) {
           return { success: false, error: errorMessage(error) };
@@ -588,7 +566,9 @@ export class IPCHandlers {
       "cheats:removeCustomCheat",
       async (event: IpcMainInvokeEvent, gameId: string, customIndex: number) => {
         try {
-          this.cheatPersistenceService.removeCustomCheat(gameId, customIndex);
+          await this.changeCheats(gameId, () =>
+            this.cheatPersistenceService.removeCustomCheat(gameId, customIndex),
+          );
           return { success: true };
         } catch (error) {
           return { success: false, error: errorMessage(error) };
@@ -1093,32 +1073,42 @@ export class IPCHandlers {
     });
   }
 
-  /**
-   * Apply any previously-enabled cheats for a game after the emulation
-   * worker is initialized. Runs cheatReset first, then sets each enabled cheat.
-   */
+  /** Apply the cheats already switched on for a game that has just started. */
   private async autoApplyCheats(workerClient: EmulationWorkerClient, game: Game): Promise<void> {
+    const session = new CheatSession(game.id, workerClient, () =>
+      this.cheatPersistenceService.getEnabledCodes(game.id),
+    );
+    this.cheatSession = session;
+
     const romFilename = game.romPath.split("/").pop() || game.romPath;
     const serial = workerClient.getDetectedSerial() ?? game.serial;
     const coreId = this.emulatorManager.getActiveCoreId() ?? undefined;
-    const enabledCheats = this.cheatPersistenceService.getEnabledCheats(
+    this.cheatPersistenceService.getDatabaseCheats(
       game.id,
-      this.cheatDatabaseService,
-      game.systemId,
-      romFilename,
-      serial,
-      coreId,
+      this.cheatDatabaseService.getCheatsForGame(game.systemId, romFilename, serial, coreId),
     );
 
-    if (enabledCheats.length === 0) {
+    const count = this.cheatPersistenceService.getEnabledCodes(game.id).length;
+    if (count === 0) {
       return;
     }
+    await session.update();
+    ipcLog.info(`Auto-applied ${count} cheat(s) for ${game.title}`);
+  }
 
-    await workerClient.cheatReset();
-    for (const cheat of enabledCheats) {
-      await workerClient.cheatSet(cheat.index, true, cheat.code);
+  /** Save a change to a game's cheats, and apply it if that game is running. */
+  private async changeCheats(gameId: string, change: () => void): Promise<void> {
+    try {
+      change();
+    } finally {
+      // Also when the change couldn't be saved: it still counts for this session
+      const session = this.cheatSession;
+      if (
+        session?.gameId === gameId &&
+        session.workerClient === this.emulatorManager.getWorkerClient()
+      ) {
+        await session.update();
+      }
     }
-
-    ipcLog.info(`Auto-applied ${enabledCheats.length} cheat(s) for ${game.title}`);
   }
 }

@@ -88,12 +88,6 @@ export interface GamelordAPI {
     ) => Promise<{ success: boolean; cheats: Array<CheatEntry>; error?: string }>;
     databaseStatus: () => Promise<{ present: boolean; downloading: boolean }>;
     downloadDatabase: () => Promise<{ success: boolean; error?: string }>;
-    set: (
-      index: number,
-      enabled: boolean,
-      code: string,
-    ) => Promise<{ success: boolean; error?: string }>;
-    reset: () => Promise<{ success: boolean; error?: string }>;
     getGameState: (
       gameId: string,
     ) => Promise<{ success: boolean; state: GameCheatState | null; error?: string }>;
