@@ -236,12 +236,8 @@ export const GameWindow: React.FC = () => {
       setCheatItems((prev) => prev.map((c) => (c.index === index ? { ...c, enabled } : c)));
       // Persist + apply to running core
       await api.cheats.toggleCheat(game.id, index, enabled);
-      const cheat = cheatItems.find((c) => c.index === index);
-      if (cheat) {
-        await api.cheats.set(index, enabled, cheat.code);
-      }
     },
-    [api, game, cheatItems],
+    [api, game],
   );
 
   const handleToggleCustomCheat = useCallback(
@@ -253,13 +249,8 @@ export const GameWindow: React.FC = () => {
         prev.map((c, i) => (i === customIndex ? { ...c, enabled } : c)),
       );
       await api.cheats.toggleCustomCheat(game.id, customIndex, enabled);
-      const cheat = customCheatItems[customIndex];
-      if (cheat) {
-        // Custom cheats are indexed after database cheats
-        await api.cheats.set(cheatItems.length + customIndex, enabled, cheat.code);
-      }
     },
-    [api, game, cheatItems.length, customCheatItems],
+    [api, game],
   );
 
   const handleAddCustomCheat = useCallback(
@@ -267,13 +258,12 @@ export const GameWindow: React.FC = () => {
       if (!game) {
         return;
       }
+      // Persist + apply to running core (it's enabled by default)
       await api.cheats.addCustomCheat(game.id, description, code);
       // Reload to get the updated state
       await loadCheats();
-      // Apply the new cheat (it's enabled by default)
-      await api.cheats.set(cheatItems.length + customCheatItems.length, true, code);
     },
-    [api, game, loadCheats, cheatItems.length, customCheatItems.length],
+    [api, game, loadCheats],
   );
 
   const handleRemoveCustomCheat = useCallback(
@@ -281,15 +271,10 @@ export const GameWindow: React.FC = () => {
       if (!game) {
         return;
       }
-      // Disable the cheat on the core first
-      const cheat = customCheatItems[customIndex];
-      if (cheat?.enabled) {
-        await api.cheats.set(cheatItems.length + customIndex, false, cheat.code);
-      }
       await api.cheats.removeCustomCheat(game.id, customIndex);
       await loadCheats();
     },
-    [api, game, loadCheats, cheatItems.length, customCheatItems],
+    [api, game, loadCheats],
   );
 
   const {

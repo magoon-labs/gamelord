@@ -281,7 +281,7 @@ beforeEach(() => {
       addCustomCheat: vi.fn(),
       removeCustomCheat: vi.fn(),
       setCustomCheatEnabled: vi.fn(),
-      getEnabledCheats: vi.fn().mockReturnValue([]),
+      getEnabledCodes: vi.fn().mockReturnValue([]),
     });
     return this as unknown as CheatPersistenceService;
   } as unknown as () => CheatPersistenceService);
@@ -1641,6 +1641,189 @@ describe("IPCHandlers", () => {
       );
       expect(persistence.getDatabaseCheats).toHaveBeenCalledWith("game-1", listed);
       expect(result).toEqual({ success: true, cheats: marked });
+    });
+  });
+
+  // -----------------------------------------------------------------------
+  // Cheats in the running core
+  // -----------------------------------------------------------------------
+  describe.each([
+    { core: "a core that can switch off one slot", ignoresOff: false },
+    { core: "a core that ignores switching off one slot", ignoresOff: true },
+  ])("cheats in $core", ({ ignoresOff }) => {
+    const LIVES = { code: "AAAA-1111", description: "Infinite Lives" };
+    const JUMP = { code: "BBBB-2222", description: "Moon Jump" };
+    const TIME = { code: "CCCC-3333", description: "Infinite Time" };
+    const GAME = { id: "game-1", title: "One", romPath: "/roms/one.nes", systemId: "nes" } as Game;
+    const OTHER = { ...GAME, id: "game-2", title: "Two", romPath: "/roms/two.nes" };
+
+    /** The cheats active in the current core, by slot. */
+    let slots: Map<number, string>;
+
+    beforeEach(async () => {
+      const { CheatPersistenceService: RealPersistence } = await vi.importActual<
+        typeof import("../services/CheatPersistenceService")
+      >("../services/CheatPersistenceService");
+      vi.mocked(CheatPersistenceService).mockImplementation(function () {
+        return new RealPersistence();
+      } as unknown as () => CheatPersistenceService);
+      vi.mocked(ipcMain.handle).mockClear();
+      handlers = new IPCHandlers("/fake/preload.js");
+
+      libraryServiceInstance.getGames.mockReturnValue([GAME, OTHER]);
+      libraryServiceInstance.updateGame.mockResolvedValue(undefined);
+      emulatorManagerInstance.launchGame.mockResolvedValue(undefined);
+      emulatorManagerInstance.getCurrentEmulator.mockReturnValue({
+        hasAutoSave: vi.fn(() => false),
+        getCorePath: vi.fn(),
+        getRomPath: vi.fn(),
+        getSystemDir: vi.fn(),
+        getSaveDir: vi.fn(),
+        getSramDir: vi.fn(),
+        getSaveStatesDir: vi.fn(),
+      });
+      emulatorManagerInstance.getActiveCoreId = vi.fn(() => "fceumm");
+      emulatorManagerInstance.setWorkerClient.mockImplementation((client: unknown) => {
+        emulatorManagerInstance.getWorkerClient = vi.fn(() => client);
+      });
+      gameWindowManagerInstance.createNativeGameWindow.mockReturnValue({});
+
+      const addBaseMocks = vi.mocked(EmulationWorkerClient).getMockImplementation() as unknown as (
+        this: unknown,
+      ) => void;
+      vi.mocked(EmulationWorkerClient).mockImplementation(function (this: Record<string, unknown>) {
+        const coreSlots = new Map<number, string>();
+        slots = coreSlots;
+        addBaseMocks.call(this);
+        return Object.assign(this, {
+          getDetectedSerial: vi.fn(() => null),
+          cheatReset: vi.fn(async () => coreSlots.clear()),
+          cheatSet: vi.fn(async (slot: number, enabled: boolean, code: string) => {
+            if (enabled) {
+              coreSlots.set(slot, code);
+            } else if (!ignoresOff) {
+              coreSlots.delete(slot);
+            }
+          }),
+        });
+      } as unknown as () => EmulationWorkerClient);
+    });
+
+    /** What the cheat database has for every game from now on. */
+    function setDatabase(...cheats: Array<typeof LIVES>): void {
+      const database = vi.mocked(CheatDatabaseService).mock.instances.at(-1)!;
+      vi.mocked(database.getCheatsForGame).mockReturnValue(
+        cheats.map((cheat, index) => ({ ...cheat, enabled: false, index })),
+      );
+    }
+
+    async function invoke(channel: string, ...args: Array<unknown>): Promise<void> {
+      const result = await getHandler(channel)(fakeEvent, ...args);
+      expect(result).toMatchObject({ success: true });
+    }
+
+    const launch = async (game = GAME) => {
+      await invoke("emulator:launch", game.romPath, "nes");
+      // Launching doesn't wait for the cheats to be applied
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    const openPanel = (game = GAME) => invoke("cheats:listForGame", game.id, "nes", "one.nes");
+    const toggle = (index: number, enabled: boolean, game = GAME) =>
+      invoke("cheats:toggleCheat", game.id, index, enabled);
+    const toggleCustom = (index: number, enabled: boolean) =>
+      invoke("cheats:toggleCustomCheat", GAME.id, index, enabled);
+    const addCustom = (code: string) => invoke("cheats:addCustomCheat", GAME.id, code, code);
+    const activeCodes = () => [...slots.values()].toSorted();
+
+    it("switches off a cheat that moved in the list since launch", async () => {
+      setDatabase(LIVES, JUMP);
+      await openPanel();
+      await toggle(0, true);
+      await launch();
+      expect(activeCodes()).toEqual([LIVES.code]);
+
+      setDatabase(TIME, LIVES, JUMP);
+      await openPanel();
+      await toggle(1, false);
+
+      expect(activeCodes()).toEqual([]);
+    });
+
+    it("switches off a custom cheat after the number of database cheats changes", async () => {
+      setDatabase(LIVES);
+      await addCustom("XXX");
+      await launch();
+      expect(activeCodes()).toEqual(["XXX"]);
+
+      setDatabase(TIME, LIVES, JUMP);
+      await openPanel();
+      await toggleCustom(0, false);
+
+      expect(activeCodes()).toEqual([]);
+    });
+
+    it("leaves no cheat on after removing one custom cheat and switching off the other", async () => {
+      setDatabase(LIVES);
+      await launch();
+      await addCustom("XXX");
+      await addCustom("YYY");
+      expect(activeCodes()).toEqual(["XXX", "YYY"]);
+
+      await invoke("cheats:removeCustomCheat", GAME.id, 0);
+      expect(activeCodes()).toEqual(["YYY"]);
+      await toggleCustom(0, false);
+
+      expect(activeCodes()).toEqual([]);
+    });
+
+    it("keeps the other cheats on when one is switched on after the list changed", async () => {
+      setDatabase(LIVES, JUMP);
+      await openPanel();
+      await toggle(0, true);
+      await addCustom("XXX");
+      await launch();
+
+      setDatabase(TIME, JUMP, LIVES);
+      await openPanel();
+      await toggle(0, true);
+
+      expect(activeCodes()).toEqual([LIVES.code, TIME.code, "XXX"]);
+    });
+
+    it("starts the next game without the last game's cheats", async () => {
+      setDatabase(LIVES, JUMP);
+      await launch();
+      await openPanel();
+      await toggle(0, true);
+      await toggle(1, true);
+
+      await launch(OTHER);
+      expect(activeCodes()).toEqual([]);
+      await openPanel(OTHER);
+      await toggle(1, true, OTHER);
+
+      expect([...slots]).toEqual([[0, JUMP.code]]);
+    });
+
+    it("doesn't apply a change for a game that isn't running", async () => {
+      setDatabase(LIVES);
+      await launch();
+      await launch(OTHER);
+
+      await openPanel();
+      await toggle(0, true);
+
+      expect(activeCodes()).toEqual([]);
+    });
+
+    it("applies every change when they arrive together", async () => {
+      setDatabase(LIVES, JUMP, TIME);
+      await launch();
+      await openPanel();
+
+      await Promise.all([toggle(0, true), toggle(1, true), toggle(0, false), toggle(2, true)]);
+
+      expect(activeCodes()).toEqual([JUMP.code, TIME.code]);
     });
   });
 
