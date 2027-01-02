@@ -68,9 +68,6 @@ contextBridge.exposeInMainWorld("gamelord", {
         downloading: boolean;
       }>,
     downloadDatabase: () => ipcRenderer.invoke("cheats:downloadDatabase"),
-    set: (index: number, enabled: boolean, code: string) =>
-      ipcRenderer.invoke("cheats:set", index, enabled, code),
-    reset: () => ipcRenderer.invoke("cheats:reset"),
     getGameState: (gameId: string) => ipcRenderer.invoke("cheats:getGameState", gameId),
     toggleCheat: (gameId: string, index: number, enabled: boolean) =>
       ipcRenderer.invoke("cheats:toggleCheat", gameId, index, enabled),

@@ -102,6 +102,8 @@ export class LibraryService extends EventEmitter {
   private romsCacheDir: string;
   /** Tracks whether batched updates need flushing to disk. */
   private dirty = false;
+  /** The last requested save of each file. Never rejects, so the next save can wait on it. */
+  private lastSaves: Map<string, Promise<void>> = new Map();
   /** Resolves once the library JSON has been loaded from disk. */
   private libraryLoaded: Promise<void>;
   /** Resolves once config load (and its backfill/migration chain) has finished. */
@@ -259,11 +261,26 @@ export class LibraryService extends EventEmitter {
    * then renames `.tmp` to the final path. This ensures the file is
    * never in a partially-written state.
    *
+   * Saves of the same file run one at a time, in the order they were requested,
+   * because they share the `.tmp` and `.bak` paths. A failed save rejects for
+   * its own caller only.
+   *
    * JSON serialization runs in a worker thread to avoid blocking the main
    * process event loop — large libraries (1000+ games) can take 10-50ms+
    * to stringify, which starves frame/audio IPC during gameplay.
    */
-  private async atomicWriteJSON(filePath: string, data: unknown): Promise<void> {
+  private atomicWriteJSON(filePath: string, data: unknown): Promise<void> {
+    const previousSave = this.lastSaves.get(filePath) ?? Promise.resolve();
+    const save = previousSave.then(() => this.replaceJSONFile(filePath, data));
+    this.lastSaves.set(
+      filePath,
+      save.catch(() => {}),
+    );
+    return save;
+  }
+
+  /** Only `atomicWriteJSON` may call this: overlapping calls for one file lose it. */
+  private async replaceJSONFile(filePath: string, data: unknown): Promise<void> {
     const tmpPath = `${filePath}.tmp`;
     const bakPath = `${filePath}.bak`;
     const content = await this.stringifyInWorker(data);

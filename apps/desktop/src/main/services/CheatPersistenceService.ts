@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { CheatEntry, GameCheatState, SavedCheat } from "../../types/library";
 import { libraryLog } from "../logger";
-import { type CheatDatabaseService, normalizeCheatCode } from "./CheatDatabaseService";
+import { normalizeCheatCode } from "./CheatDatabaseService";
 
 interface CheatConfig {
   games: Record<string, GameCheatState>;
@@ -129,42 +129,18 @@ export class CheatPersistenceService {
   }
 
   /**
-   * Get all enabled cheats for a game, merged from database + custom.
-   * Used to auto-apply cheats on game launch.
+   * The codes of a game's enabled cheats: database cheats as last listed by
+   * `getDatabaseCheats`, then custom cheats. These are the cheats the panel
+   * shows as on, so the running core should have exactly these.
    */
-  getEnabledCheats(
-    gameId: string,
-    cheatDatabaseService: CheatDatabaseService,
-    systemId: string,
-    romFilename: string,
-    serial?: string,
-    coreId?: string,
-  ): Array<{ index: number; code: string }> {
-    const dbCheats = this.getDatabaseCheats(
-      gameId,
-      cheatDatabaseService.getCheatsForGame(systemId, romFilename, serial, coreId),
-    );
-
-    const result: Array<{ index: number; code: string }> = [];
-    let cheatIndex = 0;
-
-    // Database cheats, in list order
-    for (const cheat of dbCheats) {
-      if (cheat.enabled) {
-        result.push({ index: cheatIndex, code: cheat.code });
-      }
-      cheatIndex++;
-    }
-
-    // Custom cheats appended after database cheats
-    for (const custom of this.getGameState(gameId).customCheats) {
-      if (custom.enabled) {
-        result.push({ index: cheatIndex, code: custom.code });
-      }
-      cheatIndex++;
-    }
-
-    return result;
+  getEnabledCodes(gameId: string): Array<string> {
+    const list = this.lastLists.get(gameId) ?? [];
+    const { customCheats, enabledCheats } = this.getGameState(gameId);
+    const on = new Set(findSavedCheats(enabledCheats, list));
+    return [
+      ...list.filter((cheat) => on.has(cheat)),
+      ...customCheats.filter((cheat) => cheat.enabled),
+    ].map((cheat) => cheat.code);
   }
 
   // -------------------------------------------------------------------------

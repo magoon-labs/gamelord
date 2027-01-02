@@ -49,7 +49,7 @@ apps/desktop/src/preload.ts   - Renderer API bridge
 
 `CheatDatabaseService.ts` keeps three downloaded cheat sources in `cheats/` under `userData` and refreshes each one weekly, starting when a game is launched. Because a game is running, `tar`, `unzip` and `rm` do the heavy file work in low-priority processes (`utils/backgroundProcess.ts`). Each source is built in a `.refresh-*` work folder and swapped in with two renames, so lookups always see one complete copy, and an interrupted refresh leaves the old one in place. The gamehacking.org packs stay as one zip per game, read on lookup: extracted, they are more than 450,000 files.
 
-`CheatPersistenceService.ts` saves which cheats are on in `cheat-config.json`, by code and description rather than list position, because a refresh can move cheats around. Launch and the cheat panel both get their on/off state from its `getDatabaseCheats`. Positions sent to the core through `cheats:set` are slot numbers, not identities.
+`CheatPersistenceService.ts` saves which cheats are on in `cheat-config.json`, by code and description rather than list position, because a refresh can move cheats around. Launch and the cheat panel both get their on/off state from its `getDatabaseCheats`. The running core's cheats belong to `CheatSession.ts` in the main process: after every change it clears them all and applies the enabled ones again, because many cores can't switch off a single cheat. The panel only says which cheat changed.
 
 ## Feature Flags
 
