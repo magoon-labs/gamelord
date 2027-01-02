@@ -159,6 +159,65 @@ export const DiscBadgeComplete: Story = {
   },
 };
 
+export const WithRating: Story = {
+  args: {
+    game: {
+      id: "rating-1",
+      title: "Super Mario Bros.",
+      platform: "NES",
+      genre: "Platform",
+      coverArt: superMarioBrosBox,
+      romPath: "/roms/smb.nes",
+      rating: 0.84,
+    },
+    onPlay: fn(),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(canvas.getByRole("img", { name: /rated 4\.2 out of 5/i })).toBeInTheDocument();
+  },
+};
+
+export const WithoutRating: Story = {
+  args: {
+    game: {
+      id: "rating-2",
+      title: "Super Mario Bros.",
+      platform: "NES",
+      genre: "Platform",
+      coverArt: superMarioBrosBox,
+      romPath: "/roms/smb.nes",
+    },
+    onPlay: fn(),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(canvas.queryByRole("img", { name: /rated/i })).not.toBeInTheDocument();
+  },
+};
+
+export const RatingLongTitleNoCoverArt: Story = {
+  args: {
+    game: {
+      id: "rating-3",
+      title: "Super Mario World 2: Yoshi's Island - Special Edition",
+      platform: "SNES",
+      genre: "Platform",
+      romPath: "/roms/yoshi.smc",
+      rating: 0.84,
+    },
+    onPlay: fn(),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    // Title is drawn on the card; the rating pill must not cover its end.
+    await expect(
+      canvas.getByText("Super Mario World 2: Yoshi's Island - Special Edition"),
+    ).toBeInTheDocument();
+    await expect(canvas.queryByRole("img", { name: /rated/i })).not.toBeInTheDocument();
+  },
+};
+
 /** Test that accessibility features work correctly */
 export const AccessibilityTest: Story = {
   args: {

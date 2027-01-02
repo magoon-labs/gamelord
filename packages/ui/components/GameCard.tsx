@@ -8,7 +8,7 @@ import {
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu";
 import { cn } from "../utils";
-import { MoreVertical, Heart, Disc2 } from "lucide-react";
+import { MoreVertical, Heart, Disc2, Star } from "lucide-react";
 import { TVStatic } from "./TVStatic";
 import { useArtworkSyncPhase, type ArtworkSyncStore } from "../hooks/useArtworkSyncStore";
 import { useEdgeAwareHover } from "../hooks/useEdgeAwareHover";
@@ -182,6 +182,14 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
     // underlying layers as "inactive" after the cross-fade completes.
     const isFallback = !game.coverArt && !isActivelySyncing && !isTerminalPhase && !isDone;
     const showStatic = isActivelySyncing || isTerminalPhase || isDone || isFallback;
+    // The title is drawn on the card itself while this overlay is up (no cover
+    // art, syncing, not-found, or cross-fading). The rating pill sits in the
+    // same bottom corner, so it stays hidden then to keep the title readable.
+    const showTitleOverlay =
+      isFallback ||
+      isActivelySyncing ||
+      artworkSyncPhase === "not-found" ||
+      (isDone && !crossFadeReady);
 
     // Edge-aware hover: shift card inward when scaled-up version would clip.
     // Lock the translate during launch so the card holds position when the modal opens.
@@ -305,12 +313,35 @@ export const GameCard: React.FC<GameCardProps> = React.memo(
               </div>
             )}
 
+            {/* Community rating — bottom-right pill, mirroring the disc badge.
+              Hidden when the rating is unknown, and while the title overlay is
+              drawn on the card so the pill never covers the end of the title. */}
+            {game.rating != null && !showTitleOverlay && (
+              <div className="absolute bottom-2 right-2 pointer-events-none z-10 animate-card-enter">
+                <span
+                  aria-label={`Rated ${(Math.min(1, Math.max(0, game.rating)) * 5).toFixed(1)} out of 5`}
+                  className="inline-flex items-center gap-0.5 rounded-full bg-black/60 px-2 py-0.5 leading-none"
+                  role="img"
+                >
+                  {[0, 1, 2, 3, 4].map((i) => (
+                    <Star
+                      aria-hidden="true"
+                      className={cn(
+                        "h-2.5 w-2.5 shrink-0",
+                        i < Math.round(Math.min(1, Math.max(0, game.rating ?? 0)) * 5)
+                          ? "fill-amber-400 text-amber-400"
+                          : "text-white/40",
+                      )}
+                      key={i}
+                    />
+                  ))}
+                </span>
+              </div>
+            )}
+
             {/* Game title over static — visible during fallback, sync, not-found,
               and done (until cross-fade covers it). Fades out with the static wrapper. */}
-            {(isFallback ||
-              isActivelySyncing ||
-              artworkSyncPhase === "not-found" ||
-              (isDone && !crossFadeReady)) && (
+            {showTitleOverlay && (
               <div
                 className={cn(
                   "absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent px-3 pb-3 pt-8 pointer-events-none transition-opacity duration-500 ease-out",

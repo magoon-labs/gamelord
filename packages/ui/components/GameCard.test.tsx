@@ -464,6 +464,46 @@ describe("GameCard", () => {
     });
   });
 
+  describe("community rating", () => {
+    it("shows a 5-star pill when a rating is known", () => {
+      const onPlay = vi.fn();
+      render(
+        <GameCard game={{ ...mockGame, coverArt: "/cover.png", rating: 0.84 }} onPlay={onPlay} />,
+      );
+
+      const pill = screen.getByRole("img", { name: /rated 4\.2 out of 5/i });
+      expect(pill).toBeInTheDocument();
+      // 0.84 * 5 = 4.2, rounds to 4 filled stars
+      expect(pill.querySelectorAll(".fill-amber-400")).toHaveLength(4);
+    });
+
+    it("clamps out-of-range ratings", () => {
+      const onPlay = vi.fn();
+      render(
+        <GameCard game={{ ...mockGame, coverArt: "/cover.png", rating: 1.4 }} onPlay={onPlay} />,
+      );
+
+      const pill = screen.getByRole("img", { name: /rated 5\.0 out of 5/i });
+      expect(pill.querySelectorAll(".fill-amber-400")).toHaveLength(5);
+    });
+
+    it("hides the pill when the rating is unknown", () => {
+      const onPlay = vi.fn();
+      render(<GameCard game={{ ...mockGame, coverArt: "/cover.png" }} onPlay={onPlay} />);
+
+      expect(screen.queryByRole("img", { name: /rated/i })).not.toBeInTheDocument();
+    });
+
+    it("hides the pill without cover art so it cannot cover the title", () => {
+      const onPlay = vi.fn();
+      const title = "Super Mario World 2: Yoshi's Island - Special Edition";
+      render(<GameCard game={{ ...mockGame, rating: 0.84, title }} onPlay={onPlay} />);
+
+      expect(screen.getByText(title)).toBeInTheDocument();
+      expect(screen.queryByRole("img", { name: /rated/i })).not.toBeInTheDocument();
+    });
+  });
+
   describe("mosaic layout", () => {
     it("card and inner container both use h-full to fill grid area", () => {
       const onPlay = vi.fn();
