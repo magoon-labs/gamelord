@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Magoon <mr.magoon5@gmail.com>
+Date: Mon, 28 Dec 2026 21:57:00 -0500
+Subject: [PATCH 4/6] feat(ui): Runner.pointer reads the pointer without
+ drawing a frame
+
+---
+ pkg/ui/app/runner.blood                | 11 +++++++++++
+ pkg/ui/app/runner_internal_tests.blood | 16 ++++++++++++++++
+ 2 files changed, 27 insertions(+)
+
+diff --git a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
+index 423da56..108d250 100644
+--- a/pkg/ui/app/runner.blood
++++ b/pkg/ui/app/runner.blood
+@@ -697,6 +697,17 @@ pub fn Runner.window<WinId: std.Eq, Msg>(r: ui.app.Runner<WinId, Msg>, id: WinId
+     }
+ }
+ 
++/// Where the pointer is in window `id`, in points from its top left, or `.None` while it is
++/// elsewhere. For loops that sample input at their own pace: unlike `View.on_input` moves, reading
++/// it neither runs `update` nor draws a frame.
++@budget(max_heap_allocs: 0)
++pub fn Runner.pointer<WinId: std.Eq, Msg>(r: ui.app.Runner<WinId, Msg>, id: WinId) -> Option<(f32, f32)> {
++    let .Some(ix) = find_live(r, id) else { return .None }
++    let x = r.live[ix].session.scene.eph.pointer_x
++    let y = r.live[ix].session.scene.eph.pointer_y
++    if x >= 0.0 && y >= 0.0 { .Some((x, y)) } else { .None }
++}
++
+ @budget(max_heap_allocs: 0)
+ priv fn find_live_seq<WinId, Msg>(r: ui.app.Runner<WinId, Msg>, seq: u64) -> Option<u64> {
+     let i: u64 = 0u64
+diff --git a/pkg/ui/app/runner_internal_tests.blood b/pkg/ui/app/runner_internal_tests.blood
+index cdf57e9..7434665 100644
+--- a/pkg/ui/app/runner_internal_tests.blood
++++ b/pkg/ui/app/runner_internal_tests.blood
+@@ -3228,3 +3228,19 @@ test "Runner pending_shell preserves FIFO, split-stack scans, and zero-alloc dra
+         assert r.pending_shell.len() == 0u64 && r.pending_shell.capacity() == 0u64
+     }
+ }
++
++priv fn ignore_msg(mut _s: u8, move _msg: TMsg, move cmds: ui.Cmds<TMsg>) -> ui.Cmds<TMsg> { move cmds }
++
++test "Runner.pointer follows the pointer without waking update, and is none once it leaves" {
++    provide { ui.WindowHost } {
++        let r = ui.app.Runner.open_headless<TWin, TMsg>()
++        defer r.close()
++        let _ = add_headless(mut r, .Main, "M", ui.app.WindowSpec.standard(100.0, 80.0), false)
++        assert r.pointer(.Main) is .None && r.pointer(.Aux) is .None
++        let mask = 3u8
++        r.live[0u64].session.scene.input_with(mut mask, .Move { x: 12.0, y: 0.0 }, draw_focus_fields, ignore_msg)
++        assert r.pointer(.Main) == .Some((12.0, 0.0))
++        r.live[0u64].session.scene.input_with(mut mask, .Move { x: -1.0, y: -1.0 }, draw_focus_fields, ignore_msg)
++        assert r.pointer(.Main) is .None
++    }
++}
+-- 
+2.56.1
+

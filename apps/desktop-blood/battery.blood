@@ -1,0 +1,47 @@
+/// In-game saves: what a cartridge's battery kept. They live next to the game's save states.
+namespace gamelord_player.battery
+
+fn file(directory: str) -> str { "$directory/battery.srm" }
+
+pub struct Battery {
+    directory: str
+    /// What the file holds, or what the game started with if there's no file.
+    stored: Vec<u8>
+    /// False if there's a file that can't be read, which must not be replaced.
+    writable: bool = true
+    failing: bool = false
+}
+
+/// Gives the running game its battery from `directory`, if it has both. The notice says what went wrong.
+pub fn open(directory: str) -> (Battery, gamelord_player.overlay.Notice) needs { std.sys.Fs, std.Unsafe, gamelord_player.host.Libretro } {
+    let path = file(directory)
+    let fresh = gamelord_player.host.battery() ?? Vec.new()
+    if fresh.is_empty() { return (Battery { directory: directory.clone(), stored: fresh }, .None) }
+    try {
+        if !std.sys.Fs.exists(path)? { return (Battery { directory: directory.clone(), stored: fresh }, .None) }
+        let saved = std.sys.Fs.read(path)?
+        gamelord_player.host.set_battery(saved.view_of())
+        (Battery { directory: directory.clone(), stored: gamelord_player.host.battery() ?? Vec.new() }, .None)
+    } catch {
+        std.sys.IoError { .. } => (Battery { directory: directory.clone(), stored: fresh, writable: false }, .BatteryUnreadable)
+    }
+}
+
+/// Writes the battery to disk if the game changed it. Reports a failure once, and keeps trying.
+pub fn Battery.store(mut b: Battery) -> gamelord_player.overlay.Notice needs { std.sys.Fs, std.Unsafe, gamelord_player.host.Libretro } {
+    if !b.writable { return .None }
+    let .Some(bytes) = gamelord_player.host.battery() else { return .None }
+    if bytes == b.stored { return .None }
+    try {
+        gamelord_player.files.replace(file(b.directory), bytes)?
+        b.stored = bytes
+        b.failing = false
+        .None
+    } catch {
+        std.sys.IoError { .. } => {
+            let first = !b.failing
+            b.failing = true
+            if first { .BatteryFailed } else { .None }
+        }
+    }
+}

@@ -1,0 +1,72 @@
+/// Save states on disk, one file per slot. They live apart from the Electron app's save states so
+/// the player can't overwrite them.
+namespace gamelord_player.states
+
+/// The file name in `path` without its folders.
+pub fn file_name(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// The file name in `path` without its folders and extension.
+pub fn stem(path: str) -> str {
+    let name = file_name(path)
+    let pieces = name.split(".")
+    if pieces.len() < 2 { return name.clone() }
+    let extension = pieces[pieces.len() - 1]
+    name[0..name.len() - extension.len() - 1].clone()
+}
+
+fn file(directory: str, slot: u32) -> str { "$directory/state-$slot.sav" }
+
+/// Saves the running game to `slot`.
+pub fn save(directory: str, slot: u32) -> gamelord_player.overlay.Notice needs { std.sys.Fs, gamelord_player.host.Libretro } {
+    let .Some(data) = gamelord_player.host.save_state() else { return .SaveFailed { slot } }
+    try {
+        std.sys.Fs.make_dir_all(directory)?
+        std.sys.Fs.write(file(directory, slot), data)?
+        .Saved { slot }
+    } catch {
+        std.sys.IoError { .. } => .SaveFailed { slot }
+    }
+}
+
+/// Restores the game from `slot`.
+pub fn load(directory: str, slot: u32) -> gamelord_player.overlay.Notice needs { std.sys.Fs, gamelord_player.host.Libretro } {
+    let path = file(directory, slot)
+    try {
+        if !std.sys.Fs.exists(path)? { return .Empty { slot } }
+        let data = std.sys.Fs.read(path)?
+        if gamelord_player.host.load_state(data.view_of()) { .Loaded { slot } } else { .LoadFailed { slot } }
+    } catch {
+        std.sys.IoError { .. } => .LoadFailed { slot }
+    }
+}
+
+/// Saves the picture on screen as a PNG next to the save states, as the core drew it.
+pub fn screenshot(directory: str) -> gamelord_player.overlay.Notice needs { std.sys.Fs, std.sys.Clock, gamelord_player.host.Libretro } {
+    let picture = gamelord_player.host.frame()
+    if picture.pixels.is_empty() { return .ScreenshotFailed }
+    try {
+        let png = image.png.encode(picture)?
+        std.sys.Fs.make_dir_all(directory)?
+        std.sys.Fs.write("$directory/screenshot-${std.time.wall_ns() / 1000000}.png", png)?
+        .Screenshot
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .ScreenshotFailed
+        std.sys.IoError { .. } => .ScreenshotFailed
+    }
+}
+
+test "a state folder is named after the ROM" {
+    assert stem("/roms/nes/Super Game (USA).v1.nes") == "Super Game (USA).v1"
+    assert stem("game") == "game"
+}
+
+test "saving without a game running fails and an unused slot is reported as empty" {
+    provide { std.sys.Host, std.Unsafe } { provide { gamelord_player.host.Libretro } {
+        assert save("/nonexistent", 3) == .SaveFailed { slot: 3 }
+        assert load("/nonexistent", 3) == .Empty { slot: 3 }
+        assert screenshot("/nonexistent") == .ScreenshotFailed
+    } }
+}

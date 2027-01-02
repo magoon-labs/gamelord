@@ -1,0 +1,199 @@
+namespace gamelord_player.library
+
+const NOWHERE: Paths = Paths { electron: "", data: "", cache: "", states: "" }
+
+/// A library of `count` NES games and one Game Boy game.
+fn sample(count: u64) -> State {
+    let files = ["Game $i (USA).nes" for i in 0..count]
+    let shelves = gamelord_player.shelves.Shelves { roots: ["/r"], shelves: [
+        gamelord_player.shelves.Shelf { folder: "/r/NES", system: "nes", files },
+        gamelord_player.shelves.Shelf { folder: "/r/GB", system: "gb", files: ["Tetris (World).gb"] },
+    ] }
+    let state = State { shelves, catalog: gamelord_player.catalog.gather(shelves, Vec.new(), "") }
+    state.refresh()
+    state
+}
+
+fn press(mut s: State, move msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, move msg, mut cmds)
+}
+
+test "the grid can't be moved past its ends" {
+    let s = sample(1000)
+    let most = s.grid().most()
+    press(mut s, .Scroll { by: -500.0, smooth: true })
+    assert s.offset == 0.0
+    press(mut s, .Scroll { by: 1.0e9, smooth: true })
+    assert s.offset == most && s.grid().shown(most).1 == s.grid().rows
+    press(mut s, .ScrollTo { part: -3.0 })
+    assert s.offset == 0.0
+    press(mut s, .ScrollTo { part: 9.0 })
+    assert s.offset == most
+    // Few enough games to fit can't be moved at all.
+    press(mut s, .Show { system: "gb" })
+    press(mut s, .Scroll { by: 50.0, smooth: false })
+    assert s.offset == 0.0 && s.catalog.visible.len() == 1
+}
+
+test "only the rows on screen are drawn, however narrow or empty the window is" {
+    let big = grid(ui.Size { w: 1280.0, h: 800.0 }, 15543)
+    let (first, end) = big.shown(big.most() / 2.0)
+    assert end - first <= 6 && first > 1000
+    for size in [ui.Size { w: 0.0, h: 0.0 }, ui.Size { w: 100.0, h: 40.0 }] {
+        let g = grid(size, 10)
+        assert g.columns == 1 && g.rows == 10 && g.shown(0.0).0 == 0
+    }
+    assert grid(ui.Size { w: 1280.0, h: 800.0 }, 0).shown(0.0) == (0, 0)
+}
+
+test "a new search or system starts at the top" {
+    let s = sample(1000)
+    press(mut s, .ScrollTo { part: 1.0 })
+    press(mut s, .Search { text: "game 99" })
+    assert s.offset == 0.0 && s.catalog.visible.len() == 19
+    press(mut s, .Show { system: "gb" })
+    assert s.catalog.visible.is_empty()
+}
+
+test "a second game waits until the first is ready, and a failure is shown and forgotten" {
+    provide { std.sys.Host } {
+        let s = sample(3)
+        let progress = gamelord_player.shelves.Progress { root: "/r" }
+        press(mut s, .Play { game: 0 })
+        press(mut s, .Play { game: 1 })
+        assert s.jobs.len() == 1 && s.doing == "Opening Game 0…"
+        assert !s.hear(mut progress, .Progress { message: "Downloading the NES core…" }, NOWHERE) && s.doing.starts_with("Downloading")
+        assert !s.hear(mut progress, .Failed { message: "No internet." }, NOWHERE) && s.doing == "" && s.problem == "No internet."
+        press(mut s, .Play { game: 1 })
+        assert s.jobs.len() == 2 && s.problem == ""
+    }
+}
+
+test "folders can be added, and news about a removed one is ignored" {
+    provide { std.sys.Host } {
+        let s = sample(3)
+        let progress = gamelord_player.shelves.Progress { root: "/r" }
+        press(mut s, .AddFolder)
+        press(mut s, .AddFolder)
+        assert s.jobs.len() == 1
+        let _ = s.hear(mut progress, .Picked { folder: "" }, NOWHERE)
+        assert !s.picking && s.scans.is_empty() && s.problem == ""
+        let _ = s.hear(mut progress, .Picked { folder: "/r/NES" }, NOWHERE)
+        assert s.problem == "/r/NES is already in your library." && s.scans.is_empty()
+        let _ = s.hear(mut progress, .Picked { folder: "/more" }, NOWHERE)
+        assert s.scans == ["/more"] && s.unsaved
+        press(mut s, .RemoveFolder { folder: "/r" })
+        assert s.shelves.shelves.is_empty() && s.shelves.roots == ["/more"]
+        let found = gamelord_player.shelves.Found.Games { folder: "/r/NES", shelves: [gamelord_player.shelves.Shelf { folder: "/r/NES", system: "nes", files: ["a.nes"] }] }
+        assert !s.hear(mut progress, .Scanned { root: "/r", found }, NOWHERE) && s.shelves.shelves.is_empty()
+    }
+}
+
+test "a folder that can't be reached keeps its games and says so until it's back" {
+    provide { std.sys.Host } {
+        let s = sample(3)
+        s.scans = ["/r"]
+        let progress = gamelord_player.shelves.Progress { root: "/r" }
+        let _ = s.hear(mut progress, .Scanned { root: "/r", found: .Unreadable { folder: "/r" } }, NOWHERE)
+        assert !s.hear(mut progress, .ScanDone { root: "/r" }, NOWHERE) && s.away == ["/r"] && s.scans.is_empty() && s.shelves.shelves.len() == 2
+        let again = gamelord_player.shelves.Progress { root: "/r" }
+        for shelf in s.shelves.shelves.clone() { let _ = s.hear(mut again, .Scanned { root: "/r", found: .Games { folder: shelf.folder.clone(), shelves: [shelf.clone()] } }, NOWHERE) }
+        assert !s.hear(mut again, .ScanDone { root: "/r" }, NOWHERE) && s.away.is_empty() && s.shelves.shelves.len() == 2
+    }
+}
+
+const SECOND: u64 = 1000000000
+
+/// Everything asked for, and forgets it.
+fn asked(mut s: State, now: u64) -> Vec<gamelord_player.covers.Job> {
+    s.want_covers(now)
+    let jobs = s.cover_jobs.clone()
+    s.cover_jobs.clear()
+    jobs
+}
+
+/// Hears about the cover of each game as the window's main loop does, until nothing more is wanted.
+fn fill(mut s: State) -> u64 {
+    let count: u64 = 0
+    loop {
+        let jobs = asked(mut s, 0)
+        if jobs.is_empty() { return count }
+        for job in jobs {
+            if job is .Cover { id, .. } {
+                let picture = image.Image { w: 1, h: 1, pixels: [0, 0, 0, 0] }
+                if s.hear_cover(.Cover { id: id.clone(), picture }, 0) is .Some(_) {
+                    s.covers.insert(id.clone(), .Shown { image: ui.ImageId { raw: 1u32 }, w: 1.0, h: 1.0 })
+                    s.uploaded.push(id.clone())
+                    count += 1
+                }
+            }
+        }
+    }
+}
+
+test "covers load only for the games on screen, a few at a time, and old ones make room" {
+    let s = sample(3000)
+    for i in 0..s.catalog.games.len() { s.catalog.games[i].cover = .Some("/art/$i.png") }
+    assert asked(mut s, 0).len() == FETCHERS && asked(mut s, 0).is_empty()
+    s.covers = Map.new()
+    s.fetching = 0
+    let loaded = fill(mut s)
+    assert loaded == s.on_screen().len() && loaded < 60 && s.drop_covers().is_empty()
+    while s.uploaded.len() <= KEPT {
+        press(mut s, .Scroll { by: 700.0, smooth: false })
+        let _ = fill(mut s)
+    }
+    assert s.drop_covers().len() > 0 && s.uploaded.len() == KEPT
+    // What's on screen stayed, and what was dropped is fetched again when it's back.
+    assert asked(mut s, 0).is_empty()
+    press(mut s, .ScrollTo { part: 0.0 })
+    assert !asked(mut s, 0).is_empty()
+}
+
+test "a system's list is asked for once, and gives its games their covers" {
+    let s = sample(3)
+    press(mut s, .Show { system: "nes" })
+    let jobs = asked(mut s, 0)
+    assert jobs.len() == 1 && jobs[0] is .List { system: "nes", online: true }
+    assert asked(mut s, 0).is_empty()
+    let listing = gamelord_player.covers.Listing {}
+    let _ = listing.add_page("F", "<a href=\"Game%201%20%28Japan%29.png\">")
+    assert s.hear_cover(.Listed { system: "nes", listing }, 0) is .None
+    let covers = asked(mut s, 0)
+    assert covers.len() == 1 && covers[0] is .Cover { id: "F/Game 1 (Japan)", online: true, .. }
+}
+
+test "a cover server that can't be reached is left alone for a while, then tried again" {
+    let s = sample(3)
+    press(mut s, .Show { system: "nes" })
+    s.catalog.games[0].cover = .Some("F/a")
+    s.catalog.games[1].cover = .Some("F/b")
+    let first = asked(mut s, SECOND)
+    assert first.len() == 3
+    for id in ["F/a", "F/b", "nes"] { assert s.hear_cover(.Unreachable { id: id.clone() }, SECOND) is .None }
+    assert s.fetching == 0 && s.retry_ns == SECOND + RETRY_NS && asked(mut s, 2 * SECOND).is_empty()
+    assert asked(mut s, SECOND + RETRY_NS).len() == 3 && s.retry_ns == 0
+}
+
+test "clicking a card opens that game" {
+    let s = sample(1000)
+    let scene = ui.Scene.open<Msg>(4096, 1280.0, 800.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    scene.input_with(mut s, .Down { x: 300.0, y: 120.0 }, draw, { mut state, move msg, move cmds => update(mut state, move msg, mut cmds); move cmds })
+    scene.input_with(mut s, .Up { x: 300.0, y: 120.0 }, draw, { mut state, move msg, move cmds => update(mut state, move msg, mut cmds); move cmds })
+    assert s.doing == "Opening Game 0…"
+}
+
+test "the wheel moves the grid, from anywhere over it" {
+    let s = sample(1000)
+    let scene = ui.Scene.open<Msg>(4096, 1280.0, 800.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    for (x, y) in [(300.0f32, 120.0f32), (600.0, 500.0), (1270.0, 300.0)] {
+        let before = s.offset
+        scene.input_with(mut s, .Wheel { x, y, dx: 0.0, dy: 20.0, phase: .None, momentum_phase: .None, precise: false }, draw, { mut state, move msg, move cmds => update(mut state, move msg, mut cmds); move cmds })
+        assert s.offset == before + 20.0 * WHEEL
+    }
+}

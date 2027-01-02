@@ -2,6 +2,8 @@
 
 GameLord is a native emulator frontend (OpenEmu-style) where Electron handles UI/library management and libretro cores are loaded directly via a native Node addon (`gamelord_libretro.node`) using dlopen. No external emulator processes.
 
+`apps/desktop` is the app we ship. `apps/desktop-blood` is an experimental native player that competes with it; see its [README](apps/desktop-blood/README.md). Everything below describes `apps/desktop`.
+
 ## How It Works
 
 1. **Native addon** (`apps/desktop/native/src/libretro_core.cc`) loads libretro cores (`.dylib` on macOS, `.dll` on Windows, `.so` on Linux) directly, implementing the full libretro frontend API (environment callbacks, video/audio/input)

@@ -1,0 +1,384 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Magoon <mr.magoon5@gmail.com>
+Date: Mon, 28 Dec 2026 21:20:52 -0500
+Subject: [PATCH 2/6] feat(ui): custom fragment shaders for images on Linux
+
+Window.set_image_effect draws an uploaded image through a caller-supplied
+WGSL image_effect function, keeping clipping and tint. The effect stays
+across replace_image, and a source that does not compile is refused.
+---
+ pkg/ui/image_effect.blood      |  23 ++++++++
+ pkg/ui/linux/shell_linux.c     |  11 ++++
+ pkg/ui/linux/ui_linux.h        |   3 +
+ pkg/ui/linux/wayland_stubs.c   |   8 +++
+ pkg/ui/linux/wgpu_linux.c      | 103 +++++++++++++++++++++++++++++----
+ pkg/ui/linux_shell_tests.blood |  74 +++++++++++++++++++++++
+ 6 files changed, 211 insertions(+), 11 deletions(-)
+ create mode 100644 pkg/ui/image_effect.blood
+
+diff --git a/pkg/ui/image_effect.blood b/pkg/ui/image_effect.blood
+new file mode 100644
+index 0000000..85eea78
+--- /dev/null
++++ b/pkg/ui/image_effect.blood
+@@ -0,0 +1,23 @@
++/// Custom fragment shaders for uploaded images (Linux renderer only).
++namespace ui
++
++/// Native extension for `Window.set_image_effect`.
++pub extern service ImageEffectHost {
++    priv fn effect(handle: u64, image: u64, wgsl: [u8]) -> u64 = "blood_linux_image_effect"
++}
++
++/// Draws the uploaded image `id` through `wgsl` until it is released; an empty `wgsl` draws it
++/// plainly again. `Window.replace_image` keeps the effect. `wgsl` defines
++///
++///     fn image_effect(uv: vec2<f32>, out_px: vec2<f32>) -> vec4<f32>
++///
++/// where `uv` runs 0 to 1 across the image, `out_px` is its box in physical pixels, and the result
++/// is a straight-alpha linear color. It may read the image through `image_tex` (texels read back
++/// linear) and `image_samp`. Clipping and tint still apply. Returns `false`, leaving the current
++/// effect in place, when the source does not compile, `id` is not uploaded, or the host is not the
++/// Linux renderer. Compiles a pipeline, so call it when the effect changes, not every frame.
++pub fn Window.set_image_effect(sh: ui.Window, id: ui.ImageId, wgsl: str) -> bool needs { ui.ImageEffectHost } {
++    let host = sh.core.host_handle()
++    if host == 0 || id.is_none() { return false }
++    ui.ImageEffectHost.effect(host, id.raw.to_u64(), std.bytes.of_str(wgsl)) == 1u64
++}
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index cad849b..8a3b331 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -2087,6 +2087,12 @@ uint64_t blood_linux_image_release(uint64_t host, uint64_t image) {
+     return 1;
+ }
+ 
++uint64_t blood_linux_image_effect(uint64_t host, uint64_t image, const uint8_t *wgsl, uint64_t len) {
++    BORROW_SHELL(s, host);
++    if (!s || !s->gpu || image == 0 || image > UINT32_MAX) return 0;
++    return ui_gpu_image_effect(s->gpu, (uint32_t)image, wgsl, len) ? 1u : 0u;
++}
++
+ uint64_t blood_linux_screenshot(uint64_t host, const uint8_t *path, uint64_t path_len) {
+     BORROW_SHELL(s, host);
+     if (!s || !s->gpu || !path || path_len == 0 || path_len >= 4096u) return 0;
+@@ -2856,6 +2862,11 @@ uint64_t blood_linux_image_release(uint64_t host, uint64_t image) {
+     errno = ENOSYS;
+     return 0;
+ }
++uint64_t blood_linux_image_effect(uint64_t host, uint64_t image, const uint8_t *wgsl, uint64_t len) {
++    (void)host; (void)image; (void)wgsl; (void)len;
++    errno = ENOSYS;
++    return 0;
++}
+ 
+ uint64_t blood_linux_screenshot(uint64_t host, const uint8_t *path, uint64_t path_len) {
+     (void)host; (void)path; (void)path_len;
+diff --git a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
+index 6c3099f..8a76a2d 100644
+--- a/pkg/ui/linux/ui_linux.h
++++ b/pkg/ui/linux/ui_linux.h
+@@ -127,6 +127,7 @@ uint64_t blood_linux_toggle_fullscreen(uint64_t host);
+ uint64_t blood_linux_font(uint64_t host, uint64_t face, const uint8_t *spec, uint64_t spec_len, uint64_t weight);
+ uint64_t blood_linux_image(uint64_t host, uint64_t image, const uint8_t *rgba, uint64_t rgba_len, uint64_t w, uint64_t h);
+ uint64_t blood_linux_image_release(uint64_t host, uint64_t image);
++uint64_t blood_linux_image_effect(uint64_t host, uint64_t image, const uint8_t *wgsl, uint64_t len);
+ uint64_t blood_linux_screenshot(uint64_t host, const uint8_t *path, uint64_t path_len);
+ uint64_t blood_linux_read_pixels(uint64_t host, uint8_t *dst, uint64_t dst_cap);
+ uint64_t blood_linux_display_at_pointer(uint64_t host, UiDisplayMetrics *out, uint64_t out_cap);
+@@ -153,6 +154,7 @@ uint64_t blood_linux_window_display(uint64_t host, UiDisplayMetrics *out, uint64
+ #define UI_ATLAS_DIM    2048u
+ // The most pixels a side the Linux host asks a GPU for, in an image or a window.
+ #define UI_MAX_IMAGE_DIM 16384u
++#define UI_MAX_EFFECT_WGSL (1u << 20)
+ #define UI_NO_CLIP      0xFFFFFFFFu
+ 
+ // Optional AT-SPI D-Bus accessibility bridge (a11y_linux.c -> shell_linux.c).
+@@ -265,6 +267,7 @@ void     ui_gpu_set_icon_run_prefix(UiGpu *g, uint32_t count);
+ bool     ui_gpu_register_face(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);
+ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h);
+ void     ui_gpu_release_image(UiGpu *g, uint32_t image);
++bool     ui_gpu_image_effect(UiGpu *g, uint32_t image, const uint8_t *wgsl, uint64_t len);
+ // Headless only: the last frame as an 8-bit straight-alpha sRGB PNG.
+ UiText  *ui_gpu_text(UiGpu *g);
+ bool     ui_gpu_save_png(UiGpu *g, const char *path);
+diff --git a/pkg/ui/linux/wayland_stubs.c b/pkg/ui/linux/wayland_stubs.c
+index f78a450..7c8cd4a 100644
+--- a/pkg/ui/linux/wayland_stubs.c
++++ b/pkg/ui/linux/wayland_stubs.c
+@@ -14,3 +14,11 @@ uint64_t blood_linux_layer_active(uint64_t handle) {
+     return 0;
+ }
+ #endif
++
++// Image effects are WGSL, which only the Linux renderer compiles.
++#ifndef __linux__
++uint64_t blood_linux_image_effect(uint64_t host, uint64_t image, const uint8_t *wgsl, uint64_t len) {
++    (void)host; (void)image; (void)wgsl; (void)len;
++    return 0;
++}
++#endif
+diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
+index e131f42..4f72ad8 100644
+--- a/pkg/ui/linux/wgpu_linux.c
++++ b/pkg/ui/linux/wgpu_linux.c
+@@ -121,6 +121,7 @@ struct UiGpu {
+     WGPUSampler         linear;
+     WGPUBindGroup       frame_bg;
+     Image               images[MAX_IMAGES + UI_MAX_EXTERNAL];
++    WGPURenderPipeline  effects[MAX_IMAGES + UI_MAX_EXTERNAL]; // Kept across re-uploads; NULL draws plainly.
+     // Headless: the offscreen target every frame draws into and save_png reads.
+     WGPUTexture         target_tex;
+     WGPUTextureView     target_view;
+@@ -275,19 +276,19 @@ static void on_map(WGPUMapAsyncStatus st, WGPUStringView msg, void *u1, void *u2
+     map_wait_release(w);
+ }
+ 
+-static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUBlendState blend) {
++static WGPURenderPipeline make_pso_from(UiGpu *g, WGPUShaderModule module, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUBlendState blend) {
+     WGPUColorTargetState target = WGPU_COLOR_TARGET_STATE_INIT;
+     target.format = g->view_fmt;
+     target.blend = &blend;
+     target.writeMask = WGPUColorWriteMask_All;
+     WGPUFragmentState frag = WGPU_FRAGMENT_STATE_INIT;
+-    frag.module = g->shader;
++    frag.module = module;
+     frag.entryPoint = sv(fs);
+     frag.targetCount = 1;
+     frag.targets = &target;
+     WGPURenderPipelineDescriptor desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+     desc.layout = pl;
+-    desc.vertex.module = g->shader;
++    desc.vertex.module = module;
+     desc.vertex.entryPoint = sv(vs);
+     desc.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+     desc.primitive.cullMode = WGPUCullMode_None;
+@@ -297,13 +298,17 @@ static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, c
+     return wgpuDeviceCreateRenderPipeline(g->device, &desc);
+ }
+ 
++static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUBlendState blend) {
++    return make_pso_from(g, g->shader, pl, vs, fs, blend);
++}
++
+ // Standard pipelines blend premultiplied source-over, as metal_mac.m's do.
++static const WGPUBlendState SOURCE_OVER = {
++    .color = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
++    .alpha = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
++};
+ static WGPURenderPipeline make_pso(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs) {
+-    WGPUBlendState blend = {
+-        .color = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
+-        .alpha = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
+-    };
+-    return make_pso_with_blend(g, pl, vs, fs, blend);
++    return make_pso_with_blend(g, pl, vs, fs, SOURCE_OVER);
+ }
+ 
+ static WGPUBuffer make_buffer(UiGpu *g, WGPUBufferUsage usage, uint64_t size) {
+@@ -1030,16 +1035,82 @@ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint
+     return image ? image : slot + 1;
+ }
+ 
++static void drop_effect(UiGpu *g, uint32_t slot) {
++    if (g->effects[slot]) wgpuRenderPipelineRelease(g->effects[slot]);
++    g->effects[slot] = NULL;
++}
++
+ void ui_gpu_release_image(UiGpu *g, uint32_t image) {
+     uint32_t slot = image_index(image);
+-    if (g && slot != UINT32_MAX) drop_image(&g->images[slot]);
++    if (!g || slot == UINT32_MAX) return;
++    drop_image(&g->images[slot]);
++    drop_effect(g, slot);
++}
++
++// The fragment stage around a caller's image_effect: image_fs's clipping and tint, with the
++// effect's linear straight-alpha color in place of a plain sample. out_px is the image box in pixels.
++static const char effect_fs_wgsl[] =
++    "\n@fragment\n"
++    "fn image_effect_fs(in: ImageVOut) -> @location(0) vec4<f32> {\n"
++    "    let m = images[in.iid];\n"
++    "    var clip_cov = 1.0;\n"
++    "    let pt = frag_pt(in.pos.xy);\n"
++    "    if ((m.flags & 32u) != 0u) {\n"
++    "        let cslot = m.flags >> 16u;\n"
++    "        if (cslot >= arrayLength(&clips)) { discard; }\n"
++    "        clip_cov = clip_coverage(clips[cslot], pt, 0.5 / max(u.scale, 1.0));\n"
++    "    } else if (clipped(m.clip, pt)) {\n"
++    "        discard;\n"
++    "    }\n"
++    "    let c = image_effect(in.uv, m.rect.zw * u.scale);\n"
++    "    let out_col = vec4<f32>(c.rgb * c.a, c.a) * f16x4(m.tint) * clip_cov;\n"
++    "    if (out_col.a <= 0.0005) { discard; }\n"
++    "    return out_col;\n"
++    "}\n";
++
++// Draws image through the caller's WGSL from now on; an empty source draws it plainly again. A source
++// that does not compile is refused and leaves the current effect in place.
++bool ui_gpu_image_effect(UiGpu *g, uint32_t image, const uint8_t *wgsl, uint64_t len) {
++    uint32_t slot = image_index(image);
++    if (!g || !g->device || is_device_lost(g) || slot == UINT32_MAX || !g->images[slot].tex) return false;
++    if (len == 0) { drop_effect(g, slot); return true; }
++    if (!wgsl || len > UI_MAX_EFFECT_WGSL) return false;
++    size_t base = sizeof(ui_shaders_wgsl) - 1, tail = sizeof(effect_fs_wgsl) - 1;
++    char *source = malloc(base + (size_t)len + tail);
++    if (!source) return false;
++    memcpy(source, ui_shaders_wgsl, base);
++    memcpy(source + base, wgsl, (size_t)len);
++    memcpy(source + base + len, effect_fs_wgsl, tail);
++
++    WGPUShaderSourceWGSL code = WGPU_SHADER_SOURCE_WGSL_INIT;
++    code.code = (WGPUStringView){ .data = source, .length = base + (size_t)len + tail };
++    WGPUShaderModuleDescriptor smd = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
++    smd.nextInChain = &code.chain;
++    bool failed = false;
++    push_scopes(g);
++    WGPUShaderModule module = wgpuDeviceCreateShaderModule(g->device, &smd);
++    pop_scopes(g, &failed);
++    free(source);
++    WGPURenderPipeline pso = NULL;
++    if (module && !failed) {
++        push_scopes(g);
++        pso = make_pso_from(g, module, g->image_pl, "image_vs", "image_effect_fs", SOURCE_OVER);
++        pop_scopes(g, &failed);
++    }
++    if (module) wgpuShaderModuleRelease(module);
++    if (failed || !pso) {
++        if (pso) wgpuRenderPipelineRelease(pso);
++        return false;
++    }
++    drop_effect(g, slot);
++    g->effects[slot] = pso;
++    return true;
+ }
+ 
+ // Draws 'count' image instances from 'first', one draw per run of instances naming the same image;
+ // an instance whose image is not uploaded draws nothing.
+ static void draw_images(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
+     if (count == 0) return;
+-    wgpuRenderPassEncoderSetPipeline(rp, g->image_pso);
+     wgpuRenderPassEncoderSetBindGroup(rp, 0, g->frame_bg, 0, NULL);
+     uint32_t i = first, end = first + count;
+     while (i < end) {
+@@ -1048,6 +1119,7 @@ static void draw_images(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint
+         while (j < end && g->imgs[j].image == img) j++;
+         uint32_t slot = image_index(img);
+         if (slot != UINT32_MAX && g->images[slot].group) {
++            wgpuRenderPassEncoderSetPipeline(rp, g->effects[slot] ? g->effects[slot] : g->image_pso);
+             wgpuRenderPassEncoderSetBindGroup(rp, 1, g->images[slot].group, 0, NULL);
+             wgpuRenderPassEncoderDraw(rp, 6, j - i, 0, i);
+         }
+@@ -1992,7 +2064,10 @@ void ui_gpu_destroy(UiGpu *g) {
+     // The swapchain is the device's and the queue's: unconfigure it before either is released, or
+     // wgpu destroys a surface that still points at them.
+     if (g->surface && g->surface_configured) wgpuSurfaceUnconfigure(g->surface);
+-    for (uint32_t i = 0; i < MAX_IMAGES + UI_MAX_EXTERNAL; i++) drop_image(&g->images[i]);
++    for (uint32_t i = 0; i < MAX_IMAGES + UI_MAX_EXTERNAL; i++) {
++        drop_image(&g->images[i]);
++        drop_effect(g, i);
++    }
+ #if UI_LINUX_MEASURE_DIRECT_HB
+     ui_measure_forget_text(g->text);
+ #endif
+@@ -2088,6 +2163,12 @@ void ui_gpu_release_image(UiGpu *g, uint32_t image) {
+     (void)g; (void)image;
+ }
+ 
++bool ui_gpu_image_effect(UiGpu *g, uint32_t image, const uint8_t *wgsl, uint64_t len) {
++    (void)g; (void)image; (void)wgsl; (void)len;
++    errno = ENOSYS;
++    return false;
++}
++
+ void ui_gpu_set_icon_run_prefix(UiGpu *g, uint32_t count) {
+     (void)g; (void)count;
+ }
+diff --git a/pkg/ui/linux_shell_tests.blood b/pkg/ui/linux_shell_tests.blood
+index 7fa568d..85b8478 100644
+--- a/pkg/ui/linux_shell_tests.blood
++++ b/pkg/ui/linux_shell_tests.blood
+@@ -7935,6 +7935,80 @@ int main(void) {
+     }
+ }
+ 
++test "a Linux image effect replaces the plain sample, survives re-uploads, and a bad one is refused" {
++    if std.os.target_os() != 0 { return }
++    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
++        let probe = r##"#define _POSIX_C_SOURCE 200809L
++#include <assert.h>
++#include "pkg/ui/linux/wgpu_linux.c"
++
++static UiGpu *g;
++static uint32_t image;
++
++// The rgb of the left and right halves of a 32x16 image box as 0xRRGGBB.
++static void halves(uint32_t out[2]) {
++    static uint8_t px[32 * 16 * 4];
++    ImageInst inst;
++    memset(&inst, 0, sizeof(inst));
++    inst.rect = (blood_f32x4){ 0, 0, 32, 16 };
++    inst.uv = (blood_f32x4){ 0, 0, 1, 1 };
++    inst.tint = (blood_f16x4){ 1, 1, 1, 1 };
++    inst.image = image;
++    assert(ui_gpu_render_scene(g, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, &inst, 1, NULL, 0, 0.0f) > 0);
++    assert(ui_gpu_read_pixels(g, px, sizeof(px)) == sizeof(px));
++    for (int i = 0; i < 2; i++) {
++        const uint8_t *p = px + (8 * 32 + (i ? 28 : 4)) * 4;
++        out[i] = (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0]; // Read back as BGRA.
++    }
++}
++static void shows(uint32_t left, uint32_t right) {
++    uint32_t got[2];
++    halves(got);
++    if (got[0] != left || got[1] != right) {
++        fprintf(stderr, "want %06x %06x, got %06x %06x\n", left, right, got[0], got[1]);
++        assert(0);
++    }
++}
++static bool effect(const char *wgsl) { return ui_gpu_image_effect(g, image, (const uint8_t *)wgsl, strlen(wgsl)); }
++
++int main(void) {
++    static const uint8_t red_blue[8] = { 255, 0, 0, 255, 0, 0, 255, 255 };
++    static const uint8_t blue_red[8] = { 0, 0, 255, 255, 255, 0, 0, 255 };
++    g = ui_gpu_create(NULL, 32, 16, 1.0f);
++    assert(g);
++    image = 1;
++    assert(!effect("fn image_effect(uv: vec2<f32>, out_px: vec2<f32>) -> vec4<f32> { return vec4<f32>(1.0); }"));
++    image = ui_gpu_upload_image(g, 0, red_blue, sizeof(red_blue), 2, 1);
++    assert(image);
++    shows(0xff0000, 0x0000ff);
++    assert(!effect("not a shader"));
++    assert(!effect("fn image_effect(uv: vec2<f32>) -> vec4<f32> { return vec4<f32>(1.0); }"));
++    shows(0xff0000, 0x0000ff);
++    // Swaps red and green, and proves out_px is the box in pixels.
++    assert(effect("fn image_effect(uv: vec2<f32>, out_px: vec2<f32>) -> vec4<f32> {"
++                  " if (any(out_px != vec2<f32>(32.0, 16.0))) { return vec4<f32>(1.0); }"
++                  " return textureSampleLevel(image_tex, image_samp, uv, 0.0).grba; }"));
++    shows(0x00ff00, 0x0000ff);
++    assert(!effect("still not a shader"));
++    assert(ui_gpu_upload_image(g, image, blue_red, sizeof(blue_red), 2, 1) == image);
++    shows(0x0000ff, 0x00ff00);
++    assert(effect(""));
++    shows(0x0000ff, 0xff0000);
++    // A released slot does not hand its effect to the next image.
++    assert(effect("fn image_effect(uv: vec2<f32>, out_px: vec2<f32>) -> vec4<f32> { return vec4<f32>(1.0); }"));
++    ui_gpu_release_image(g, image);
++    assert(ui_gpu_upload_image(g, 0, red_blue, sizeof(red_blue), 2, 1) == image);
++    shows(0xff0000, 0x0000ff);
++    ui_gpu_destroy(g);
++    return 0;
++}
++"##
++        let .Some(ran) = run_gpu_probe(probe)? else { return }
++        assert ran.stderr == ""
++        assert ran.status is .Code(0)
++    }
++}
++
+ test "opening a Linux window with no Vulkan adapter returns NULL before creating a surface" {
+     if std.os.target_os() != 0 { return }
+     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+-- 
+2.56.1
+

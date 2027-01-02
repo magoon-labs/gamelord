@@ -1,0 +1,128 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Magoon <mr.magoon5@gmail.com>
+Date: Mon, 28 Dec 2026 22:27:09 -0500
+Subject: [PATCH 6/6] feat(ui): Runner.pace draws a window only when the app
+ asks for a frame
+
+---
+ pkg/ui/app/runner.blood                | 28 ++++++++++++++++++++++----
+ pkg/ui/app/runner_internal_tests.blood | 26 ++++++++++++++++++++++++
+ 2 files changed, 50 insertions(+), 4 deletions(-)
+
+diff --git a/pkg/ui/app/runner.blood b/pkg/ui/app/runner.blood
+index 108d250..593954b 100644
+--- a/pkg/ui/app/runner.blood
++++ b/pkg/ui/app/runner.blood
+@@ -34,6 +34,9 @@ pub struct WindowSlot<WinId, Msg> {
+     priv last_info: Option<ui.WindowInfo> = .None
+     priv hidden_by_user: bool = false
+     priv applied_origin: Option<ui.app.Point> = .None
++    /// Draws only when `frame_asked`; see `Runner.pace`.
++    priv paced: bool = false
++    priv frame_asked: bool = false
+ }
+ 
+ priv struct LiveFd {
+@@ -758,9 +761,20 @@ pub fn Runner.has_open_error<WinId: std.Eq, Msg>(r: ui.app.Runner<WinId, Msg>, i
+ pub fn Runner.invalidate<WinId: std.Eq, Msg>(mut r: ui.app.Runner<WinId, Msg>, id: WinId) {
+     if find_live(r, id) is .Some(ix) {
+         r.live[ix].session.invalidate()
++        r.live[ix].frame_asked = true
+     }
+ }
+ 
++/// Makes window `id` draw only when `Runner.invalidate` asks for a frame, or, with `paced: false`,
++/// whenever something changed as usual. For loops with their own frame clock, such as a video player:
++/// messages and animations still update state between frames, but don't put a frame of their own on
++/// the display, which would hold up the next one until the display is ready again. `Cmds.quit` takes
++/// effect with the next frame.
++@budget(max_heap_allocs: 0)
++pub fn Runner.pace<WinId: std.Eq, Msg>(mut r: ui.app.Runner<WinId, Msg>, id: WinId, paced: bool) {
++    if find_live(r, id) is .Some(ix) { r.live[ix].paced = paced }
++}
++
+ @budget(max_heap_allocs: 0)
+ pub fn Runner.invalidate_all<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) {
+     let i: u64 = 0u64
+@@ -966,10 +980,16 @@ pub fn Runner.reconcile_windows<WinId: std.Copy + std.Eq, Msg>(mut r: ui.app.Run
+     if r.live.len() > 0u64 || (r.sh.quit_msg is .None) { r.quit_fired = false }
+ }
+ 
++/// Whether the window has a frame to draw or to hand over. A paced one draws only when asked.
++@budget(max_heap_allocs: 0)
++priv fn step_due<WinId, Msg>(lw: ui.app.WindowSlot<WinId, Msg>) -> bool {
++    (!lw.paced || lw.frame_asked) && (lw.session.has_work() || lw.sh.has_pending_submit())
++}
++
+ priv fn advance_step<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) -> ui.app.TurnPump<Msg> needs { ui.WindowHost } {
+     while r.cur_slot < r.live.len() {
+         let ix = r.cur_slot
+-        if !r.live[ix].session.has_work() && !r.live[ix].opened_this_turn && !r.live[ix].sh.has_pending_submit() {
++        if !step_due(r.live[ix]) && !r.live[ix].opened_this_turn {
+             if slot_needs_disarm(r.live[ix]) {
+                 present_slot(mut r.live[ix], ui.engine.FrameKind.Idle)
+             }
+@@ -991,6 +1011,7 @@ priv fn advance_step<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) -> ui.app.Tur
+         let kind = ui.engine.step_finish_host(mut r.live[ix].session.scene, mut r.live[ix].sh, ht, ctx)
+         r.live[ix].session.scene.slab.laid.end_host()
+         r.live[ix].session.dirty = false
++        r.live[ix].frame_asked = false
+         r.live[ix].opened_this_turn = false
+         present_slot(mut r.live[ix], kind)
+         if r.live[ix].session.quit() { r.quit_flag = true }
+@@ -1025,6 +1046,7 @@ pub fn Runner.after_step_draw<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) -> u
+     let kind = ui.engine.step_finish_host(mut r.live[ix].session.scene, mut r.live[ix].sh, r.step_text, r.step_ctx)
+     r.live[ix].session.scene.slab.laid.end_host()
+     r.live[ix].session.dirty = false
++    r.live[ix].frame_asked = false
+     r.live[ix].opened_this_turn = false
+     present_slot(mut r.live[ix], kind)
+     if r.live[ix].session.quit() { r.quit_flag = true }
+@@ -1224,9 +1246,7 @@ priv fn compute_wait_ms<WinId, Msg>(r: ui.app.Runner<WinId, Msg>) -> u64 {
+     let best = ui.Wakeup.wait_ms(r.sh.wakeup(), r.now_ns(), cap)
+     let i: u64 = 0u64
+     while i < r.live.len() {
+-        if r.live[i].session.has_work() || r.live[i].sh.has_pending_submit() {
+-            return 0u64
+-        }
++        if step_due(r.live[i]) { return 0u64 }
+         // Active animations/scrolls/drift wait for the next host display-link EV_TICK; do not
+         // busy-spin with wait_ms = 0 when the session itself has no pending work.
+         if (r.live[i].session.scene.wants_frame_now() || slot_needs_disarm(r.live[i])) && ui.app.ACTIVE_WAIT_MS < best {
+diff --git a/pkg/ui/app/runner_internal_tests.blood b/pkg/ui/app/runner_internal_tests.blood
+index 7434665..1e91b10 100644
+--- a/pkg/ui/app/runner_internal_tests.blood
++++ b/pkg/ui/app/runner_internal_tests.blood
+@@ -3244,3 +3244,29 @@ test "Runner.pointer follows the pointer without waking update, and is none once
+         assert r.pointer(.Main) is .None
+     }
+ }
++
++test "a paced window draws only when a frame is asked for, however many messages arrive, until unpaced" {
++    provide { ui.WindowHost } {
++        let r = ui.app.Runner.open_headless<TWin, TMsg>()
++        defer r.close()
++        let _ = add_headless(mut r, .Main, "M", ui.app.WindowSpec.standard(100.0, 80.0), false)
++        let state = 0i64
++        // The first frame always draws, and each later turn follows a message.
++        for turn in 0..6i64 {
++            if turn == 1 { r.pace(.Main, true) }
++            if turn == 4 { r.invalidate(.Main) }
++            if turn == 5 { r.pace(.Main, false) }
++            r.wake_now()
++            let drew = false
++            let _ = r.next(
++                mut state,
++                { _s, mut sh => sh.window(.Main, "M", 100.0, 80.0) },
++                { _w, s, mut v => drew = true; v.text("t", "$s", v.style(ui.Style {})) },
++                { mut _s, move _m, mut _c => },
++            )
++            assert drew == (turn == 0 || turn >= 4)
++            state += 1
++            let _ = r.send(mut state, .Main, TMsg.QuitReq, { mut s, move _m, mut _c => s += 1 })
++        }
++    }
++}
+-- 
+2.56.1
+

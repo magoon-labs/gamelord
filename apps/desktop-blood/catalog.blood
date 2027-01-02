@@ -1,0 +1,96 @@
+/// The library's games as they're shown: everything found in the user's folders and in the Electron
+/// app's library, in order, searched and filtered.
+namespace gamelord_player.catalog
+
+/// A game in the Electron app's `library.json`. Its other fields are ignored.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Known {
+    title: str
+    system_id: str
+    rom_path: str
+    cover_art: Option<str>
+}
+
+pub fn parse(text: str) -> Vec<Known> fails { std.json.Bad } { std.json.decode<Vec<Known>>(text)? }
+
+/// The cover's file in `directory`. The Electron app names it `artwork://FILE`.
+pub fn cover_path(directory: str, game: Known) -> Option<str> {
+    let .Some(url) = game.cover_art else { return .None }
+    let scheme = "artwork://"
+    if !url.starts_with(scheme) || url.len() == scheme.len() { return .None }
+    let name = url[scheme.len()..url.len()].clone()
+    if name.contains("/") || name.contains("..") { return .None }
+    .Some("$directory/$name")
+}
+
+pub struct Game {
+    title: str
+    /// What the file's name says after the title, such as "(USA) [!]".
+    notes: str
+    system: str
+    path: str
+    /// What a search looks in: the file's whole name, in lower case.
+    words: str
+    /// Its cover, if it has one: a file's path, or a name on the cover server.
+    cover: Option<str> = .None
+    /// Whether the cover server's list was searched for it.
+    searched: bool = false
+}
+
+pub struct Catalog {
+    games: Vec<Game> = Vec.new()
+    /// The games the system and search leave, as places in `games`.
+    visible: Vec<u64> = Vec.new()
+    /// How many games each system has.
+    counts: Map<str, u64> = Map.new()
+}
+
+/// Every game once, by title. The Electron app knows covers and better titles, so its entry wins.
+pub fn gather(shelves: gamelord_player.shelves.Shelves, known: Vec<Known>, artwork: str) -> Catalog {
+    let games: Vec<Game> = Vec.new()
+    let taken: Set<str> = Set.new()
+    for game in known {
+        let (title, notes) = gamelord_player.systems.split_title(game.title)
+        if !taken.insert(game.rom_path.clone()) { continue }
+        games.push(Game {
+            title, notes, words: std.text.lower(game.title), system: game.system_id.clone(), path: game.rom_path.clone(),
+            cover: cover_path(artwork, game),
+        })
+    }
+    for shelf in shelves.shelves {
+        for file in shelf.files {
+            let path = std.path.join(shelf.folder, file)
+            if taken.contains(path) { continue }
+            let name = gamelord_player.states.stem(file)
+            let (title, notes) = gamelord_player.systems.split_title(name)
+            games.push(Game { title, notes, words: std.text.lower(name), system: shelf.system.clone(), path })
+        }
+    }
+    games.sort_by { a, b => a.words.cmp(b.words) }
+    let counts: Map<str, u64> = Map.new()
+    for game in games { counts.insert(game.system.clone(), (counts.lookup(game.system) ?? 0) + 1) }
+    Catalog { games, counts }
+}
+
+/// Shows one system's games, or every game for "", that hold every word of `search`.
+pub fn Catalog.narrow(mut c: Catalog, system: str, search: str) {
+    let terms = [word.clone() for word in std.text.lower(search).split(" ") if word != ""]
+    let visible: Vec<u64> = Vec.new()
+    for i in 0..c.games.len() {
+        if system != "" && c.games[i].system != system { continue }
+        let matches = true
+        for term in terms { if !c.games[i].words.contains(term) { matches = false } }
+        if matches { visible.push(i) }
+    }
+    c.visible = visible
+}
+
+pub fn Catalog.count(c: Catalog, system: str) -> u64 { c.counts.lookup(system) ?? 0 }
+
+/// 15543 as "15,543".
+pub fn grouped(n: u64) -> str {
+    if n < 1000 { return "$n" }
+    let rest = n % 1000
+    "${grouped(n / 1000)},${if rest < 10 { "00" } else if rest < 100 { "0" } else { "" }}$rest"
+}

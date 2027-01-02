@@ -1,0 +1,158 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Magoon <mr.magoon5@gmail.com>
+Date: Mon, 28 Dec 2026 21:46:38 -0500
+Subject: [PATCH 3/6] feat(ui): hidden pointer cursor on Wayland
+
+---
+ pkg/ui/host/abi.blood                  | 5 +++++
+ pkg/ui/host/pointer_cursor_tests.blood | 8 +++++---
+ pkg/ui/linux/shell_linux.c             | 2 +-
+ pkg/ui/linux/wayland_linux.c           | 5 +++++
+ pkg/ui/linux_shell_tests.blood         | 5 ++++-
+ pkg/ui/ui_host_abi.h                   | 1 +
+ pkg/ui/window_host_tests.blood         | 2 +-
+ 7 files changed, 22 insertions(+), 6 deletions(-)
+
+diff --git a/pkg/ui/host/abi.blood b/pkg/ui/host/abi.blood
+index 5fb96b4..47c3b97 100644
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -110,6 +110,9 @@ pub enum PointerCursor {
+     ResizeEW
+     /// Vertical north-south resize cursor for horizontal splitters (`UI_CURSOR_RESIZE_NS`).
+     ResizeNS
++    /// No cursor while the pointer is over the window (`UI_CURSOR_HIDDEN`). Wayland only so far;
++    /// other hosts reject it and keep the current shape.
++    Hidden
+ }
+ 
+ /// Base surface kind discriminants in `WindowHost.open` (`UI_WINDOW_*`, bits 0..6).
+@@ -364,6 +367,7 @@ pub fn PointerCursor.raw(c: ui.PointerCursor) -> u32 {
+         ui.PointerCursor.Text => 2u32
+         ui.PointerCursor.ResizeEW => 3u32
+         ui.PointerCursor.ResizeNS => 4u32
++        ui.PointerCursor.Hidden => 5u32
+     }
+ }
+ 
+@@ -376,6 +380,7 @@ pub fn PointerCursor.from_raw(raw: u32) -> Option<ui.PointerCursor> {
+         2u32 => Option.Some(ui.PointerCursor.Text)
+         3u32 => Option.Some(ui.PointerCursor.ResizeEW)
+         4u32 => Option.Some(ui.PointerCursor.ResizeNS)
++        5u32 => Option.Some(ui.PointerCursor.Hidden)
+         _ => Option.None
+     }
+ }
+diff --git a/pkg/ui/host/pointer_cursor_tests.blood b/pkg/ui/host/pointer_cursor_tests.blood
+index 3c9cc4f..8ea27be 100644
+--- a/pkg/ui/host/pointer_cursor_tests.blood
++++ b/pkg/ui/host/pointer_cursor_tests.blood
+@@ -9,7 +9,8 @@ priv fn check_pointer_cursor_from_raw_zero_alloc() needs { std.r#test.Asserts }
+     assert ui.PointerCursor.from_raw(2u32) == Option.Some(ui.PointerCursor.Text)
+     assert ui.PointerCursor.from_raw(3u32) == Option.Some(ui.PointerCursor.ResizeEW)
+     assert ui.PointerCursor.from_raw(4u32) == Option.Some(ui.PointerCursor.ResizeNS)
+-    assert ui.PointerCursor.from_raw(5u32) is Option.None
++    assert ui.PointerCursor.from_raw(5u32) == Option.Some(ui.PointerCursor.Hidden)
++    assert ui.PointerCursor.from_raw(6u32) is Option.None
+     assert ui.PointerCursor.from_raw(99u32) is Option.None
+     assert ui.PointerCursor.from_raw(4294967295u32) is Option.None
+ }
+@@ -46,6 +47,7 @@ test "PointerCursor wire discriminants match UI_CURSOR_* (0..=4), round-trip, an
+     assert ui.PointerCursor.Text.raw() == 2u32
+     assert ui.PointerCursor.ResizeEW.raw() == 3u32
+     assert ui.PointerCursor.ResizeNS.raw() == 4u32
++    assert ui.PointerCursor.Hidden.raw() == 5u32
+ 
+     check_pointer_cursor_from_raw_zero_alloc()
+ }
+@@ -69,7 +71,7 @@ test "Window.set_cursor fails closed when unopen, deduplicates on open headless
+         // Direct FFI with invalid host handle and out-of-range cursor kind must fail closed.
+         assert ui.WindowHost.set_cursor(0u64, ui.PointerCursor.Pointer.raw()) == 0u64
+         assert ui.WindowHost.set_cursor(42u64, ui.PointerCursor.Pointer.raw()) == 0u64
+-        assert ui.WindowHost.set_cursor(42u64, 5u32) == 0u64
++        assert ui.WindowHost.set_cursor(42u64, 6u32) == 0u64
+ 
+         // Live headless window when the linked host supports it (macOS/Windows/Linux with shell).
+         let sh = ui.Window.open(160.0, 120.0, "cursor-test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+@@ -82,7 +84,7 @@ test "Window.set_cursor fails closed when unopen, deduplicates on open headless
+             assert sh.set_cursor(ui.PointerCursor.Pointer)
+             assert sh.cursor == ui.PointerCursor.Pointer
+             // Unknown raw discriminant must fail without clearing the active cursor.
+-            assert ui.WindowHost.set_cursor(h, 5u32) == 0u64
++            assert ui.WindowHost.set_cursor(h, 6u32) == 0u64
+             assert ui.WindowHost.set_cursor(h, 4294967295u32) == 0u64
+             assert sh.set_cursor(ui.PointerCursor.Text)
+             assert sh.set_cursor(ui.PointerCursor.ResizeEW)
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 8a3b331..2f275d5 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -2435,7 +2435,7 @@ uint64_t blood_ui_set_min_size(uint64_t host, float min_w_pt, float min_h_pt) {
+ }
+ 
+ uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind) {
+-    if (kind > UI_CURSOR_RESIZE_NS) return 0u;
++    if (kind > UI_CURSOR_HIDDEN) return 0u;
+     BORROW_SHELL(s, host);
+     if (!s || s->dead) return 0u;
+     if (s->kind == UI_SURFACE_WAYLAND) return wayland_set_cursor(s, kind);
+diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
+index b946e47..7bbf173 100644
+--- a/pkg/ui/linux/wayland_linux.c
++++ b/pkg/ui/linux/wayland_linux.c
+@@ -824,6 +824,11 @@ static bool apply_cursor(LinuxShell *s, uint32_t kind) {
+         [UI_CURSOR_RESIZE_NS] = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NS_RESIZE,
+     };
+     if (!s->cur_mgr || !s->wl_ptr || !s->ptr_inside) return true;
++    if (kind == UI_CURSOR_HIDDEN) {
++        wl_pointer_set_cursor(s->wl_ptr, s->ptr_serial, NULL, 0, 0);
++        if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) { shell_die(s); return false; }
++        return true;
++    }
+     if (!s->cur_dev) {
+         s->cur_dev = wp_cursor_shape_manager_v1_get_pointer(s->cur_mgr, s->wl_ptr);
+         if (!s->cur_dev) return false;
+diff --git a/pkg/ui/linux_shell_tests.blood b/pkg/ui/linux_shell_tests.blood
+index 85b8478..d26be9a 100644
+--- a/pkg/ui/linux_shell_tests.blood
++++ b/pkg/ui/linux_shell_tests.blood
+@@ -5967,7 +5967,10 @@ int main(void) {
+         assert(blood_ui_set_cursor(host, kind) == 1);
+         shape(12, shapes[kind]);
+     }
+-    assert(!blood_ui_set_cursor(host, 5));
++    assert(blood_ui_set_cursor(host, UI_CURSOR_HIDDEN) == 1);
++    uint32_t no_cursor[] = { id(s.wl_ptr), (24u << 16) | WL_POINTER_SET_CURSOR, 12, 0, 0, 0 };
++    expect(no_cursor, sizeof(no_cursor));
++    assert(!blood_ui_set_cursor(host, 6));
+     quiet();
+     ptr_leave(&s, s.wl_ptr, 13, s.wl_surf);
+     assert(blood_ui_set_cursor(host, UI_CURSOR_POINTER) == 1);
+diff --git a/pkg/ui/ui_host_abi.h b/pkg/ui/ui_host_abi.h
+index 12cd286..c9499bb 100644
+--- a/pkg/ui/ui_host_abi.h
++++ b/pkg/ui/ui_host_abi.h
+@@ -43,6 +43,7 @@
+ #define UI_CURSOR_TEXT      2u
+ #define UI_CURSOR_RESIZE_EW 3u
+ #define UI_CURSOR_RESIZE_NS 4u
++#define UI_CURSOR_HIDDEN    5u // Wayland only; other hosts return 0
+ 
+ // blood_ui_present_frame flag bits: synchronous subview transaction, or offscreen-only render.
+ #ifndef UI_PRESENT_SYNC_TX
+diff --git a/pkg/ui/window_host_tests.blood b/pkg/ui/window_host_tests.blood
+index 03753c8..d0ddd11 100644
+--- a/pkg/ui/window_host_tests.blood
++++ b/pkg/ui/window_host_tests.blood
+@@ -288,7 +288,7 @@ priv fn host_abi_probe_c() -> str {
+     s.push("_Static_assert(UI_WINDOW_LEVEL_STATUS == ${ui.WindowLevel.Status.bits()}u, \"UI_WINDOW_LEVEL_STATUS\");\n")
+     s.push("_Static_assert(UI_WINDOW_LEVEL_POPUP == ${ui.WindowLevel.PopUp.bits()}u, \"UI_WINDOW_LEVEL_POPUP\");\n")
+     s.push("_Static_assert(UI_WINDOW_LEVEL_SCREEN_SAVER == ${ui.WindowLevel.ScreenSaver.bits()}u, \"UI_WINDOW_LEVEL_SCREEN_SAVER\");\n")
+-    s.push("_Static_assert(UI_CURSOR_DEFAULT == ${ui.PointerCursor.Default.raw()}u && UI_CURSOR_POINTER == ${ui.PointerCursor.Pointer.raw()}u && UI_CURSOR_TEXT == ${ui.PointerCursor.Text.raw()}u && UI_CURSOR_RESIZE_EW == ${ui.PointerCursor.ResizeEW.raw()}u && UI_CURSOR_RESIZE_NS == ${ui.PointerCursor.ResizeNS.raw()}u, \"UI_CURSOR\");\n")
++    s.push("_Static_assert(UI_CURSOR_DEFAULT == ${ui.PointerCursor.Default.raw()}u && UI_CURSOR_POINTER == ${ui.PointerCursor.Pointer.raw()}u && UI_CURSOR_TEXT == ${ui.PointerCursor.Text.raw()}u && UI_CURSOR_RESIZE_EW == ${ui.PointerCursor.ResizeEW.raw()}u && UI_CURSOR_RESIZE_NS == ${ui.PointerCursor.ResizeNS.raw()}u && UI_CURSOR_HIDDEN == ${ui.PointerCursor.Hidden.raw()}u, \"UI_CURSOR\");\n")
+     s.push("_Static_assert(UI_PRESENT_OFFSCREEN == ${ui.PRESENT_OFFSCREEN}u, \"UI_PRESENT_OFFSCREEN\");\n")
+     s.push("_Static_assert(UI_PRESENT_SYNC_TX == ${ui.PRESENT_SYNC_TX}u, \"UI_PRESENT_SYNC_TX\");\n")
+     s.push("_Static_assert(UI_OVERLAY_HIT_CAP == ${ui.OVERLAY_HIT_CAP}u, \"UI_OVERLAY_HIT_CAP\");\n")
+-- 
+2.56.1
+

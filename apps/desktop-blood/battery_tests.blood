@@ -1,0 +1,94 @@
+namespace gamelord_player.battery
+
+/// Starts the test core with a battery, whose first byte counts frames from 0xff. Tests run side by
+/// side, so each has a ROM of its own, and its folder is named after it.
+fn play(name: str, contents: str) -> str needs { std.sys.Env, std.sys.Fs, std.Unsafe, gamelord_player.host.Libretro } fails { gamelord_player.host.CoreError, std.sys.IoError } {
+    let directory = std.sys.Env.var("GAMELORD_TEST_ROMS") ?? "."
+    let rom = "$directory/battery-$name.test"
+    std.sys.Fs.write(rom, std.bytes.of_str(contents))?
+    let core_path = std.sys.Env.var("GAMELORD_TEST_CORE") ?? ""
+    gamelord_player.host.start(gamelord_player.host.Launch { core_path, rom_path: rom })?
+    "$directory/$name"
+}
+
+fn first_byte() -> u8 needs { std.Unsafe, gamelord_player.host.Libretro } { (gamelord_player.host.battery() ?? [0])[0] }
+
+test "an unreadable save is reported and never replaced" {
+    provide { std.sys.Host, std.Unsafe } { provide { gamelord_player.host.Libretro } {
+        let directory = play("unreadable", "1B")?
+        defer gamelord_player.host.close()
+        // A folder can't be read as a file.
+        std.sys.Fs.make_dir_all(file(directory))?
+        let (battery, notice) = open(directory)
+        assert notice == .BatteryUnreadable
+        gamelord_player.host.run()
+        assert battery.store() == .None
+        assert !std.sys.Fs.exists("${file(directory)}.new")?
+    } }
+}
+
+test "a save that can't be written is reported once, and written as soon as it can be" {
+    provide { std.sys.Host, std.Unsafe } { provide { gamelord_player.host.Libretro } {
+        let directory = play("blocked", "1B")?
+        defer gamelord_player.host.close()
+        // A folder in the way of the new file.
+        std.sys.Fs.make_dir_all("${file(directory)}.new")?
+        let (battery, notice) = open(directory)
+        assert notice == .None
+        gamelord_player.host.run()
+        assert battery.store() == .BatteryFailed
+        assert battery.store() == .None
+        std.sys.Fs.remove_tree("${file(directory)}.new")?
+        assert battery.store() == .None && std.sys.Fs.exists(file(directory))?
+    } }
+}
+
+test "a game without a battery leaves no file" {
+    provide { std.sys.Host, std.Unsafe } { provide { gamelord_player.host.Libretro } {
+        let directory = play("none", "1")?
+        defer gamelord_player.host.close()
+        let (battery, notice) = open(directory)
+        gamelord_player.host.run()
+        assert notice == .None && battery.store() == .None && !std.sys.Fs.exists(file(directory))?
+    } }
+}
+
+test "nothing is written until the game changes its save" {
+    provide { std.sys.Host, std.Unsafe } { provide { gamelord_player.host.Libretro } {
+        let directory = play("unchanged", "1B")?
+        defer gamelord_player.host.close()
+        let (battery, _) = open(directory)
+        assert battery.store() == .None && !std.sys.Fs.exists(file(directory))?
+        gamelord_player.host.run()
+        assert battery.store() == .None && std.sys.Fs.exists(file(directory))? && !std.sys.Fs.exists("${file(directory)}.new")?
+    } }
+}
+
+test "a save is back after the game was closed" {
+    provide { std.sys.Host, std.Unsafe } { provide { gamelord_player.host.Libretro } {
+        let directory = play("kept", "1B")?
+        let (battery, _) = open(directory)
+        for _ in 0..5 { gamelord_player.host.run() }
+        assert first_byte() == 4 && battery.store() == .None
+        gamelord_player.host.close()
+        let _ = play("kept", "1B")?
+        defer gamelord_player.host.close()
+        assert first_byte() == 255
+        let (_, notice) = open(directory)
+        assert notice == .None && first_byte() == 4
+    } }
+}
+
+test "a save of another size fills what it can" {
+    provide { std.sys.Host, std.Unsafe } { provide { gamelord_player.host.Libretro } {
+        let directory = play("sizes", "1B")?
+        defer gamelord_player.host.close()
+        std.sys.Fs.make_dir_all(directory)?
+        std.sys.Fs.write(file(directory), [7, 8])?
+        let _ = open(directory)
+        assert (gamelord_player.host.battery() ?? Vec.new()).view_of()[0..3].clone() == [7, 8, 255]
+        std.sys.Fs.write(file(directory), Vec.filled(100, 9))?
+        let _ = open(directory)
+        assert gamelord_player.host.battery() == .Some(Vec.filled(16, 9))
+    } }
+}

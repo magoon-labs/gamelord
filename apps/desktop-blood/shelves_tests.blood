@@ -1,0 +1,127 @@
+namespace gamelord_player.shelves
+
+/// Makes empty files in a fresh folder, and returns it. The test script removes it.
+fn folder(name: str, files: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let root = "${std.sys.Env.var("GAMELORD_TEST_ROMS") ?? "."}/shelves-$name"
+    std.sys.Fs.make_dir_all(root)?
+    for file in files {
+        let path = "$root/$file"
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        std.sys.Fs.write(path, Vec.new())?
+    }
+    root
+}
+
+fn look(mut shelves: Shelves, root: str) -> bool needs { std.sys.Fs } {
+    let progress = Progress { root: root.clone() }
+    let all: Vec<Found> = Vec.new()
+    scan(root) { move found => all.push(found); true }
+    let changed = false
+    for found in all { if shelves.take(mut progress, found.clone()) { changed = true } }
+    shelves.finish(progress) || changed
+}
+
+/// Every game, as "system file", sorted.
+fn games(shelves: Shelves) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for shelf in shelves.shelves { for file in shelf.files { out.push("${shelf.system} $file") } }
+    out.sort()
+    out
+}
+
+test "a folder that can't be read, or is suddenly empty, keeps its games" {
+    provide { std.sys.Host } {
+        let root = folder("unreadable", ["NES/a.nes", "PSX/b.chd"])?
+        let shelves = Shelves {}
+        assert look(mut shelves, root) && games(shelves) == ["nes a.nes", "psx b.chd"]
+        // What an unmounted drive looks like.
+        std.sys.Fs.rename("$root/NES", "$root/../away-nes")?
+        std.sys.Fs.rename("$root/PSX", "$root/../away-psx")?
+        assert !look(mut shelves, root) && shelves.shelves.len() == 2
+        std.sys.Fs.remove_tree("$root/../away-nes")?
+        std.sys.Fs.remove_tree("$root/../away-psx")?
+        assert !look(mut shelves, "$root/missing") && shelves.shelves.len() == 2
+    }
+}
+
+test "games under an unreadable folder stay, and the rest of what's gone goes" {
+    let shelves = Shelves { shelves: [
+        Shelf { folder: "/r/NES/USA", system: "nes", files: ["a.nes"] },
+        Shelf { folder: "/r/NESsie", system: "nes", files: ["b.nes"] },
+        Shelf { folder: "/other", system: "nes", files: ["c.nes"] },
+    ] }
+    let progress = Progress { root: "/r" }
+    assert !shelves.take(mut progress, Found.Unreadable { folder: "/r/NES" })
+    assert shelves.finish(progress) && games(shelves) == ["nes a.nes", "nes c.nes"]
+}
+
+test "moved, new and deleted games are noticed, and nothing else counts as a change" {
+    provide { std.sys.Host } {
+        let root = folder("moved", ["NES/a.nes", "NES/b.nes", "NES/USA/c.nes"])?
+        let shelves = Shelves {}
+        assert look(mut shelves, root) && !look(mut shelves, root)
+        std.sys.Fs.rename("$root/NES/a.nes", "$root/NES/USA/a.nes")?
+        std.sys.Fs.remove("$root/NES/b.nes")?
+        assert look(mut shelves, root) && games(shelves) == ["nes a.nes", "nes c.nes"]
+        std.sys.Fs.remove_tree("$root/NES/USA")?
+        assert look(mut shelves, root) && games(shelves) == []
+    }
+}
+
+test "folders name the system, unknown and skipped folders add nothing" {
+    provide { std.sys.Host } {
+        let root = folder("systems", [
+        "All NES Roms (GoodNES)/Japan/a.nes", "All NES Roms (GoodNES)/Japan/notes.txt", "Nintendo - Game Boy/b.zip", "Sega CD Discs/c.chd", "3do/d.zip",
+        "bios/neogeo.nes", "#recycle/old.nes", ".cache/x.nes", "loose.gba", "Genesis/A/e.bin",
+        ])?
+        let shelves = Shelves {}
+        let _ = look(mut shelves, root)
+        assert games(shelves) == ["gb b.zip", "gba loose.gba", "genesis e.bin", "nes a.nes"]
+        // A system folder can be added by itself.
+        let alone = Shelves {}
+        let _ = look(mut alone, "$root/Genesis/A")
+        assert games(alone) == ["genesis e.bin"]
+    }
+}
+
+test "a playlist stands for its discs only if they're all there" {
+    provide { std.sys.Host } {
+        let root = folder("playlists", ["PSX/Two (Disc 1).chd", "PSX/Two (Disc 2).chd", "PSX/Lost (Disc 1).chd"])?
+        std.sys.Fs.write("$root/PSX/Two.m3u", std.bytes.of_str("#EXTM3U\r\nTwo (Disc 1).chd\r\n\r\nTwo (Disc 2).chd\r\n"))?
+        std.sys.Fs.write("$root/PSX/Lost.m3u", std.bytes.of_str("Lost (Disc 1).chd\nLost (Disc 2).cue\n"))?
+        std.sys.Fs.write("$root/PSX/Empty.m3u", Vec.new())?
+        let shelves = Shelves {}
+        let _ = look(mut shelves, root)
+        assert games(shelves) == ["psx Lost (Disc 1).chd", "psx Two.m3u"]
+    }
+}
+
+test "a scan stops when asked" {
+    provide { std.sys.Host } {
+        let root = folder("stops", ["NES/a.nes", "SNES/b.sfc"])?
+        let told: u64 = 0
+        scan(root) { move _found => told += 1; false }
+        assert told == 1
+    }
+}
+
+test "folders don't overlap, and removing one forgets only its games" {
+    let shelves = Shelves { roots: ["/r/NES"], shelves: [Shelf { folder: "/r/NES", system: "nes", files: ["a.nes"] }, Shelf { folder: "/r2", system: "gb", files: ["b.gb"] }] }
+    assert !shelves.add("/r/NES/USA") && !shelves.add("/r/NES")
+    assert shelves.add("/r") && shelves.add("/r2") && shelves.roots == ["/r", "/r2"]
+    shelves.remove("/r")
+    assert shelves.roots == ["/r2"] && games(shelves) == ["gb b.gb"]
+}
+
+test "the library is back after a restart, and a damaged file says so" {
+    provide { std.sys.Host } {
+        let root = folder("restart", [])?
+        let path = "$root/data/library.json"
+        assert load(path) == .Some(Shelves {})
+        let shelves = Shelves { roots: ["/r"], shelves: [Shelf { folder: "/r/\"odd\" ü", system: "nes", files: ["a \\ b.nes"] }] }
+        shelves.save(path)?
+        assert load(path) == .Some(shelves)
+        std.sys.Fs.write(path, std.bytes.of_str("{\"roots\":["))?
+        assert load(path) is .None && std.sys.Fs.exists("$path.damaged")?
+    }
+}

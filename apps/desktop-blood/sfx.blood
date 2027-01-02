@@ -1,0 +1,152 @@
+/// The interface sounds, synthesised with the formulas of the Electron app's `sounds.ts`, and mixed
+/// into whatever the game plays.
+namespace gamelord_player.sfx
+
+@derive(Copy, Eq, Show)
+pub enum Sound { Click, ToggleOn, ToggleOff, Save, Load, Pause, Resume, PowerOn, PowerOff, MenuOpen, MenuClose, FastForward, Screenshot }
+
+fn square(t: f32, frequency: f32) -> f32 { if (t * frequency).fract() < 0.5 { 1.0 } else { -1.0 } }
+fn sine(t: f32, frequency: f32) -> f32 { (6.2831855 * frequency * t).sin() }
+fn decay(t: f32, tau: f32) -> f32 { (-t / tau).exp() }
+fn attack_decay(t: f32, attack: f32, tau: f32) -> f32 { if t < attack { t / attack } else { decay(t - attack, tau) } }
+
+/// The same noise every time, from -1 to 1.
+fn noise(index: u32) -> f32 {
+    let x = index.wrapping_add(1).wrapping_mul(374761393)
+    x = ((x >> 16) ^ x).wrapping_mul(668265263)
+    x = ((x >> 16) ^ x).wrapping_mul(668265263)
+    x = (x >> 16) ^ x
+    (x & 0xffff).to_f32() / 32768.0 - 1.0
+}
+
+fn Sound.seconds(sound: Sound) -> f32 {
+    match sound {
+        .Click => 0.05
+        .ToggleOn | .ToggleOff => 0.08
+        .Save | .Load => 0.15
+        .Pause | .Resume | .FastForward => 0.1
+        .PowerOn => 0.3
+        .PowerOff => 0.25
+        .MenuOpen => 0.04
+        .MenuClose => 0.035
+        .Screenshot => 0.18
+    }
+}
+
+/// Two notes, each struck when it starts.
+fn chirp(t: f32, first: f32, second: f32) -> f32 {
+    if t < 0.04 { square(t, first) * decay(t, 0.03) * 0.25 } else { square(t, second) * decay(t - 0.04, 0.03) * 0.25 }
+}
+
+/// The sound's level `t` seconds in, which is sample `index`.
+fn Sound.sample(sound: Sound, t: f32, index: u32) -> f32 {
+    let length = sound.seconds()
+    match sound {
+        .Click => square(t, 1000.0) * (1.0 - t / length) * 0.3
+        .ToggleOn => chirp(t, 800.0, 1200.0)
+        .ToggleOff => chirp(t, 1200.0, 800.0)
+        .Save => square(t, 1200.0 - 800.0 * t / length) * decay(t, 0.08) * 0.25
+        .Load => square(t, 400.0 + 800.0 * t / length) * decay(t, 0.08) * 0.25
+        .Pause => square(t, 300.0) * decay(t, 0.04) * 0.25
+        .Resume => square(t, 600.0) * attack_decay(t, 0.005, 0.04) * 0.25
+        .PowerOn => {
+            let hiss = noise(index) * decay(length - t, 0.15) * 0.2
+            let hum = sine(t, 60.0) * (t / length) * 0.15
+            let zap = if t < 0.03 { square(t, 2000.0) * decay(t, 0.01) * 0.4 } else { 0.0 }
+            (hiss + hum + zap) * attack_decay(t, 0.01, 0.2)
+        }
+        .PowerOff => (noise(index) * decay(t, 0.1) * 0.2 + sine(t, 60.0) * decay(t, 0.12) * 0.15) * decay(t, 0.15)
+        .MenuOpen => square(t, 800.0 + 400.0 * t / length) * decay(t, 0.015) * 0.12
+        .MenuClose => square(t, 1000.0 - 300.0 * t / length) * decay(t, 0.012) * 0.1
+        .FastForward => {
+            let phase = (t / 0.025).fract() * 0.025
+            if phase > 0.015 { 0.0 } else { square(t, 1500.0) * decay(phase, 0.008) * 0.2 }
+        }
+        .Screenshot => {
+            if t < 0.02 {
+                noise(index) * decay(t, 0.008) * 0.4
+            } else if t >= 0.1 && t < 0.11 {
+                square(t, 2000.0) * decay(t - 0.1, 0.004) * 0.2
+            } else {
+                0.0
+            }
+        }
+    }
+}
+
+struct Voice { samples: Vec<f32>, at: u64 = 0 }
+
+/// The interface sounds playing now.
+pub struct Mixer { rate: f32, voices: Vec<Voice> = [] }
+
+pub fn Mixer.play(mut m: Mixer, sound: Sound, volume: f32) {
+    if volume <= 0.0 { return }
+    let count = (sound.seconds() * m.rate).to_u32()
+    let samples: Vec<f32> = Vec.with_capacity(count.to_u64())
+    for i in 0..count { samples.push(sound.sample(i.to_f32() / m.rate, i) * volume * 32767.0) }
+    m.voices.push(Voice { samples })
+}
+
+/// Adds the next `count` samples of what is playing to the interleaved stereo in `out`.
+pub fn Mixer.mix(mut m: Mixer, mut out: Vec<i16>, count: u64) {
+    let frames = count / 2
+    let i: u64 = 0
+    while i < m.voices.len() {
+        let at = m.voices[i].at
+        let playing = std.num.min(frames, m.voices[i].samples.len() - at)
+        for frame in 0..playing {
+            let level = m.voices[i].samples[at + frame]
+            for side in 0..2u64 {
+                let sample = out[frame * 2 + side].to_f32() + level
+                out[frame * 2 + side] = std.num.clamp(sample, -32768.0, 32767.0).to_i16()
+            }
+        }
+        m.voices[i].at = at + playing
+        if m.voices[i].at == m.voices[i].samples.len() {
+            try { let _ = m.voices.swap_remove(i)? } catch { std.NotFound { .. } => return }
+        } else {
+            i += 1
+        }
+    }
+}
+
+const ALL: [Sound; 13] = [.Click, .ToggleOn, .ToggleOff, .Save, .Load, .Pause, .Resume, .PowerOn, .PowerOff, .MenuOpen, .MenuClose, .FastForward, .Screenshot]
+
+test "every sound is heard and none clips" {
+    for sound in ALL {
+        let peak: f32 = 0.0
+        for i in 0..(sound.seconds() * 48000.0).to_u32() { peak = std.num.max(peak, sound.sample(i.to_f32() / 48000.0, i).abs()) }
+        assert peak > 0.05 && peak <= 0.6
+    }
+}
+
+test "a sound carries on across blocks, then stops, and is the same on both sides" {
+    let mixer = Mixer { rate: 48000.0 }
+    mixer.play(.Click, 1.0)
+    let heard: Vec<i16> = []
+    for _ in 0..4 {
+        let block: Vec<i16> = Vec.filled(1600, 0)
+        mixer.mix(mut block, 1600)
+        for i in 0..800u64 {
+            assert block[i * 2] == block[i * 2 + 1]
+            heard.push(block[i * 2])
+        }
+    }
+    let whole: Vec<i16> = Vec.filled(4800, 0)
+    let again = Mixer { rate: 48000.0 }
+    again.play(.Click, 1.0)
+    again.mix(mut whole, 4800)
+    for i in 0..2400u64 { assert heard[i] == whole[i * 2] }
+    assert heard[0] != 0 && heard[2400] == 0
+    assert mixer.voices.is_empty()
+}
+
+test "sounds add to the game without wrapping round, and volume zero is silent" {
+    let mixer = Mixer { rate: 48000.0 }
+    mixer.play(.Click, 0.0)
+    assert mixer.voices.is_empty()
+    mixer.play(.Click, 1.0)
+    let loud: Vec<i16> = Vec.filled(64, 32000)
+    mixer.mix(mut loud, 64)
+    for sample in loud { assert sample > 0 }
+}

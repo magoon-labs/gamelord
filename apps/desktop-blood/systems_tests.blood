@@ -1,0 +1,60 @@
+namespace gamelord_player.systems
+
+test "folders that aren't for a known system match none" {
+    for name in ["Nintendo 64DD Champion Collection", "Sega CD Champion Collection - Multi Discs", "3do", "Jaguar", "Wii", "USA", "Pirate", "", "---",
+        "NEC PC-FX Champion Collection", "SNK Neo Geo AES Champion Collection", "Sega Master System Recommended Patches", "Genesisfans"] {
+        assert for_folder(name) is .None
+    }
+}
+
+test "folders match the system they are named after, not one whose name they contain" {
+    for (name, id) in [
+        ("All NES Roms (GoodNES)", "nes"), ("NES Beta Version", "nes"), ("Nintendo Famicom Disk System Champion Collection", "nes"),
+        ("Super Nintendo Entertainment System Champion Collection", "snes"), ("sfc translations", "snes"), ("Super Famicom", "snes"), ("SNES", "snes"),
+        ("Nintendo Entertainment System", "nes"),
+        ("Nintendo - Game Boy", "gb"), ("Nintendo - Game Boy Color", "gbc"), ("Nintendo Game Boy Advance Champion Collection", "gba"),
+        ("2024-nintendo-ds-hearto-1g1r-collection", "nds"), ("Nintendo 64 Champion Collection", "n64"),
+        ("sega-genesis-champion-collection-updated-v2", "genesis"), ("sega-saturn-champion-collection-updated", "saturn"),
+        ("PSX CHD", "psx"), ("PSP", "psp"), ("Gamecube", "gamecube"), ("PlayStation Portable", "psp"),
+    ] {
+        assert for_folder(name) == .Some(id.clone())
+    }
+}
+
+test "the recycle bin, hidden folders and BIOS packs are skipped" {
+    for name in ["#recycle", ".git", "bios", "OpenEmu BIOS Pack", "_flip-card-extras"] { assert skips_folder(name) }
+    for name in ["USA", "`Multi Disc", "Biosphere"] { assert !skips_folder(name) }
+}
+
+test "files without a clear system are left out" {
+    for (file, folder) in [
+        ("readme.txt", "nes"), ("noextension", "nes"), (".nes", "nes"), ("", "nes"), ("x.", "nes"),
+        ("disc.chd", ""), ("disc.iso", ""), ("Wii Sports.rvz", ""), ("game.zip", ""), ("track.bin", ""),
+        ("track.bin", "psx"), ("disc.chd", "nes"), ("Fix.sh", "saturn"), ("_Nintendo Game Boy Color [T-En] Docs.zip", "gbc"),
+    ] {
+        assert for_file(all(), file, folder) is .None
+    }
+}
+
+test "files belong to their folder's system, or to the one their extension names" {
+    for (file, folder, id) in [
+        ("1943 - The Battle of Midway (U) [!].nes", "nes", "nes"), ("A.ZIP", "nds", "nds"), ("007 Racing (USA).chd", "psx", "psx"),
+        ("Clockwork Knight.chd", "saturn", "saturn"), ("sonic.bin", "genesis", "genesis"), ("pac.zip", "arcade", "arcade"),
+        ("Tetris.gb", "", "gb"), ("Tetris DX.gbc", "gb", "gbc"), ("Star Fox.sfc", "", "snes"),
+    ] {
+        assert for_file(all(), file, folder) == .Some(id.clone())
+    }
+}
+
+test "an extension is the file's own, not its folder's" {
+    assert extension("/r/v1.2/Mr. Do! (Japan).SFC") == "sfc" && extension("/r/v1.2/readme") == "" && extension("") == ""
+}
+
+test "a title ends where the dumper's notes begin" {
+    for (name, title, notes) in [
+        ("1943 - The Battle of Midway (U) [!]", "1943 - The Battle of Midway", "(U) [!]"),
+        ("lawn-mower", "lawn-mower", ""), ("(USA)", "(USA)", ""), ("", "", ""), ("Smile :(", "Smile :(", ""),
+    ] {
+        assert split_title(name) == (title.clone(), notes.clone())
+    }
+}

@@ -1,0 +1,531 @@
+/// The controls shown over the game: a title bar and a control bar that slide in when the pointer
+/// moves and away again when it rests.
+namespace gamelord_player.overlay
+
+@derive(Copy, Eq)
+pub enum Menu { Closed, Speed, Shader, Settings }
+
+/// Something the controls ask for.
+@derive(Copy, Eq)
+pub enum Act {
+    TogglePause
+    Reset
+    ToggleFast
+    SetSpeed { speed: u32 }
+    /// Open a menu, or close it if it is already open.
+    Toggle { menu: Menu }
+    SelectSlot { slot: u32 }
+    Save
+    Load
+    ToggleMute
+    SetVolume { volume: f32 }
+    SetShader { shader: gamelord_player.shaders.Preset }
+    Screenshot
+    ToggleFps
+    ToggleHdr
+    ToggleSfx
+    SetSfxVolume { volume: f32 }
+    Close
+}
+
+/// Work on the core that `update` can't do itself; the player's loop picks it up.
+@derive(Copy, Eq)
+pub enum Request { None, Reset, Save, Load, Screenshot, Hdr }
+
+/// The message shown briefly after an action.
+@derive(Copy, Eq)
+pub enum Notice { None, Saved { slot: u32 }, Loaded { slot: u32 }, Empty { slot: u32 }, SaveFailed { slot: u32 }, LoadFailed { slot: u32 }, Screenshot, ScreenshotFailed, HdrOn, HdrOff, HdrUnavailable, BatteryUnreadable, BatteryFailed }
+
+fn Notice.text(notice: Notice) -> str {
+    match notice {
+        .None => ""
+        .Saved { slot } => "Saved to slot $slot"
+        .Loaded { slot } => "Loaded slot $slot"
+        .Empty { slot } => "No save in slot $slot"
+        .SaveFailed { slot } => "Couldn't save to slot $slot"
+        .BatteryUnreadable => "Couldn't read your in-game save, so it won't be changed"
+        .BatteryFailed => "Couldn't store your in-game save"
+        .LoadFailed { slot } => "Couldn't load slot $slot"
+        .Screenshot => "Screenshot saved"
+        .ScreenshotFailed => "Couldn't save the screenshot"
+        .HdrOn => "HDR on"
+        .HdrOff => "HDR off"
+        .HdrUnavailable => "HDR unavailable: the display is in SDR"
+    }
+}
+
+pub struct Controls {
+    visible: bool = false
+    /// When the controls go away, unless the pointer is on a bar or a menu is open.
+    hide_at_ns: u64 = 0
+    /// Where the pointer was last seen; none until it has been seen once.
+    pointer: Option<(f32, f32)> = .None
+    pointer_inside: bool = false
+    over_bar: bool = false
+    menu: Menu = .Closed
+    paused: bool = false
+    speed: u32 = 1
+    /// The speed the fast-forward button switches to.
+    fast_speed: u32 = 2
+    slot: u32 = 0
+    volume: f32 = 1.0
+    muted: bool = false
+    shader: gamelord_player.shaders.Preset = .Pixel
+    controllers: u32 = 0
+    show_fps: bool = false
+    /// Frames shown per second, measured by the player's loop.
+    fps: u32 = 0
+    /// Whether HDR is wanted, and whether the picture is really going out in it.
+    hdr: bool = true
+    hdr_active: bool = false
+    /// The interface sounds, apart from the game's.
+    sfx: bool = true
+    sfx_volume: f32 = 0.5
+    request: Request = .None
+    /// The sound the last action makes; the player's loop plays it.
+    sound: Option<gamelord_player.sfx.Sound> = .None
+    notice: Notice = .None
+    notice_until_ns: u64 = 0
+    /// How far in the bars, the menu and the message are, 0 to 1. `tick` moves them along with the
+    /// emulated frames: a toolkit animation would present extra frames in between, and waiting for
+    /// the display on those makes the next emulated frame late.
+    bars: f32 = 0.0
+    menu_alpha: f32 = 0.0
+    notice_alpha: f32 = 0.0
+    last_tick_ns: u64 = 0
+}
+
+const HIDE_AFTER_NS: u64 = 1000000000
+const NOTICE_NS: u64 = 2500000000
+const SLIDE_NS: f32 = 200000000.0
+const TOP_HEIGHT: f32 = 44.0
+const BOTTOM_HEIGHT: f32 = 68.0
+const SIDE_PAD: f32 = 24.0
+/// Below these widths the save and load buttons drop their shortcuts, then their labels.
+const SHORTCUTS_WIDTH: f32 = 950.0
+const LABELS_WIDTH: f32 = 860.0
+
+/// What doing `act` sounds like. A load only sounds once it has worked.
+fn Controls.sound_of(c: Controls, act: Act) -> Option<gamelord_player.sfx.Sound> {
+    match act {
+        .TogglePause => .Some(if c.paused { .Resume } else { .Pause })
+        .ToggleFast => .Some(.FastForward)
+        .Toggle { menu } => .Some(if c.menu == menu { .MenuClose } else { .MenuOpen })
+        .Save => .Some(.Save)
+        .ToggleMute => .Some(if c.muted { .ToggleOn } else { .ToggleOff })
+        .Screenshot => .Some(.Screenshot)
+        .ToggleFps => .Some(if c.show_fps { .ToggleOff } else { .ToggleOn })
+        .ToggleHdr => .Some(if c.hdr { .ToggleOff } else { .ToggleOn })
+        // Turning the sounds off is itself silent.
+        .ToggleSfx => if c.sfx { .None } else { .Some(.ToggleOn) }
+        .Reset | .SetSpeed { .. } | .SelectSlot { .. } | .SetShader { .. } => .Some(.Click)
+        .Close => .Some(.PowerOff)
+        .Load | .SetVolume { .. } | .SetSfxVolume { .. } => .None
+    }
+}
+
+pub fn Controls.act(mut c: Controls, act: Act) {
+    let sound = c.sound_of(act)
+    if sound.is_some() { c.sound = sound }
+    let menu = c.menu
+    c.menu = .Closed
+    match act {
+        .TogglePause => c.paused = !c.paused
+        .Reset => c.request = .Reset
+        .ToggleFast => c.speed = if c.speed > 1 { 1 } else { c.fast_speed }
+        .SetSpeed { speed } => {
+            c.speed = speed
+            if speed > 1 { c.fast_speed = speed }
+        }
+        .Toggle { menu: wanted } => c.menu = if menu == wanted { .Closed } else { wanted }
+        .SelectSlot { slot } => c.slot = slot
+        .Save => c.request = .Save
+        .Load => c.request = .Load
+        .ToggleMute => c.muted = !c.muted
+        .SetVolume { volume } => {
+            c.volume = volume
+            if volume > 0.0 { c.muted = false }
+        }
+        .SetShader { shader } => c.shader = shader
+        .Screenshot => c.request = .Screenshot
+        // The settings stay open while they are changed.
+        .ToggleFps => { c.show_fps = !c.show_fps; c.menu = menu }
+        .ToggleHdr => { c.hdr = !c.hdr; c.request = .Hdr; c.menu = menu }
+        .ToggleSfx => { c.sfx = !c.sfx; c.menu = menu }
+        .SetSfxVolume { volume } => { c.sfx_volume = volume; c.menu = menu }
+        .Close => {}
+    }
+}
+
+/// Takes everything away at once.
+pub fn Controls.dismiss(mut c: Controls) {
+    c.visible = false
+    c.bars = 0.0
+    c.menu = .Closed
+    c.notice_until_ns = 0
+    c.notice_alpha = 0.0
+}
+
+/// Shows the controls when the pointer really moves and puts them away when it leaves the window.
+/// The first sighting only records where it is, so a window that opens under the pointer stays clear.
+pub fn Controls.track_pointer(mut c: Controls, at: Option<(f32, f32)>, window_height: f32, now_ns: u64) {
+    let .Some((x, y)) = at else {
+        if c.pointer_inside {
+            c.pointer_inside = false
+            c.over_bar = false
+            c.visible = false
+            c.menu = .Closed
+        }
+        return
+    }
+    let last = c.pointer
+    c.pointer = at
+    c.pointer_inside = true
+    let .Some((last_x, last_y)) = last else { return }
+    if last_x == x && last_y == y { return }
+    c.over_bar = y < TOP_HEIGHT || y >= window_height - BOTTOM_HEIGHT
+    c.visible = true
+    c.hide_at_ns = now_ns + HIDE_AFTER_NS
+}
+
+/// Moves `value` up or down by `step`, staying within 0 to 1.
+fn fade(value: f32, up: bool, step: f32) -> f32 { std.num.clamp(if up { value + step } else { value - step }, 0.0, 1.0) }
+
+/// Puts away whatever has been up long enough, and moves everything that slides or fades.
+pub fn Controls.tick(mut c: Controls, now_ns: u64) {
+    let step = (now_ns - std.num.min(c.last_tick_ns, now_ns)).to_f32() / SLIDE_NS
+    c.last_tick_ns = now_ns
+    c.bars = fade(c.bars, c.visible, step)
+    c.menu_alpha = if c.menu == .Closed { 0.0 } else { fade(c.menu_alpha, true, step) }
+    c.notice_alpha = fade(c.notice_alpha, now_ns < c.notice_until_ns, step)
+    if !c.visible || now_ns < c.hide_at_ns { return }
+    if c.over_bar || c.menu != .Closed {
+        c.hide_at_ns = now_ns + HIDE_AFTER_NS
+    } else {
+        c.visible = false
+    }
+}
+
+pub fn Controls.notify(mut c: Controls, notice: Notice, now_ns: u64) {
+    c.notice = notice
+    if notice is .Loaded { .. } { c.sound = .Some(.Load) }
+    c.notice_until_ns = now_ns + NOTICE_NS
+}
+
+/// The level samples are scaled by.
+pub fn Controls.gain(c: Controls) -> f32 { if c.muted { 0.0 } else { c.volume } }
+pub fn Controls.sfx_gain(c: Controls) -> f32 { if c.sfx { c.sfx_volume } else { 0.0 } }
+
+// Blood blends in linear light and browsers don't, so the Electron app's opacities are converted
+// here: `white` as it looks over a dark bar, `black` as it looks over a bright picture.
+fn white(alpha: f32) -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, alpha.pow(2.2)) }
+fn black(alpha: f32) -> ui.Color { ui.Color.srgb(0u8, 0u8, 0u8, 1.0 - (1.0 - alpha).pow(2.2)) }
+fn yellow() -> ui.Color { ui.Color.srgb(250u8, 204u8, 21u8, 1.0) }
+fn blue() -> ui.Color { ui.Color.srgb(59u8, 130u8, 246u8, 1.0) }
+fn green() -> ui.Color { ui.Color.srgb(74u8, 222u8, 128u8, 1.0) }
+
+@derive(Copy, Eq)
+enum Icon { Pause, Play, Reset, FastForward, ChevronDown, Save, Folder, Speaker, SpeakerMuted, Screen, Gamepad, Camera, Sliders, Close }
+
+/// Joins `points`, given on a 24-unit grid, with rounded strokes.
+fn trace(mut c: ui.canvas.Ctx, points: [(f32, f32)], unit: f32, pen: ui.canvas.StrokeStyle) {
+    for i in 1..points.len() {
+        let (ax, ay) = points[i - 1]
+        let (bx, by) = points[i]
+        c.line(ui.canvas.Pt.new(ax * unit, ay * unit), ui.canvas.Pt.new(bx * unit, by * unit), pen)
+    }
+}
+
+fn icon(mut v: ui.View<gamelord_player.play.Msg>, key: str, icon: Icon, size: f32, ink: ui.Color) {
+    v.canvas(key, ui.Size { w: size, h: size }) { mut c, _ =>
+        let unit = size / 24.0
+        let pen = ui.canvas.StrokeStyle { width: 2.0 * unit, ink, caps: ui.CAP_ROUND }
+        match icon {
+            .Pause => {
+                trace(mut c, [(6.0, 4.0), (10.0, 4.0), (10.0, 20.0), (6.0, 20.0), (6.0, 4.0)], unit, pen)
+                trace(mut c, [(14.0, 4.0), (18.0, 4.0), (18.0, 20.0), (14.0, 20.0), (14.0, 4.0)], unit, pen)
+            }
+            .Play => trace(mut c, [(6.0, 3.0), (20.0, 12.0), (6.0, 21.0), (6.0, 3.0)], unit, pen)
+            .Reset => {
+                c.arc(ui.canvas.Pt.new(12.0 * unit, 12.0 * unit), 9.0 * unit, -2.393, 3.1415927, pen)
+                trace(mut c, [(5.4, 5.9), (3.0, 8.0)], unit, pen)
+                trace(mut c, [(3.0, 3.0), (3.0, 8.0), (8.0, 8.0)], unit, pen)
+            }
+            .FastForward => {
+                trace(mut c, [(13.0, 19.0), (22.0, 12.0), (13.0, 5.0), (13.0, 19.0)], unit, pen)
+                trace(mut c, [(2.0, 19.0), (11.0, 12.0), (2.0, 5.0), (2.0, 19.0)], unit, pen)
+            }
+            .ChevronDown => trace(mut c, [(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)], unit, pen)
+            .Save => {
+                trace(mut c, [(4.0, 3.0), (16.0, 3.0), (21.0, 8.0), (21.0, 21.0), (3.0, 21.0), (3.0, 3.0), (4.0, 3.0)], unit, pen)
+                trace(mut c, [(7.0, 21.0), (7.0, 13.0), (17.0, 13.0), (17.0, 21.0)], unit, pen)
+                trace(mut c, [(7.0, 3.0), (7.0, 7.0), (15.0, 7.0)], unit, pen)
+            }
+            .Folder => trace(mut c, [(3.0, 20.0), (3.0, 4.0), (9.0, 4.0), (11.0, 7.0), (21.0, 7.0), (21.0, 20.0), (3.0, 20.0)], unit, pen)
+            .Speaker => {
+                trace(mut c, [(11.0, 5.0), (6.0, 9.0), (2.0, 9.0), (2.0, 15.0), (6.0, 15.0), (11.0, 19.0), (11.0, 5.0)], unit, pen)
+                c.arc(ui.canvas.Pt.new(12.0 * unit, 12.0 * unit), 5.0 * unit, -0.7854, 0.7854, pen)
+                c.arc(ui.canvas.Pt.new(12.0 * unit, 12.0 * unit), 10.0 * unit, -0.7854, 0.7854, pen)
+            }
+            .SpeakerMuted => {
+                trace(mut c, [(11.0, 5.0), (6.0, 9.0), (2.0, 9.0), (2.0, 15.0), (6.0, 15.0), (11.0, 19.0), (11.0, 5.0)], unit, pen)
+                trace(mut c, [(16.0, 9.0), (22.0, 15.0)], unit, pen)
+                trace(mut c, [(22.0, 9.0), (16.0, 15.0)], unit, pen)
+            }
+            .Screen => {
+                trace(mut c, [(2.0, 3.0), (22.0, 3.0), (22.0, 17.0), (2.0, 17.0), (2.0, 3.0)], unit, pen)
+                trace(mut c, [(12.0, 17.0), (12.0, 21.0)], unit, pen)
+                trace(mut c, [(8.0, 21.0), (16.0, 21.0)], unit, pen)
+            }
+            .Gamepad => {
+                trace(mut c, [(4.0, 6.0), (20.0, 6.0), (22.0, 8.0), (22.0, 16.0), (20.0, 18.0), (4.0, 18.0), (2.0, 16.0), (2.0, 8.0), (4.0, 6.0)], unit, pen)
+                trace(mut c, [(6.0, 12.0), (10.0, 12.0)], unit, pen)
+                trace(mut c, [(8.0, 10.0), (8.0, 14.0)], unit, pen)
+                trace(mut c, [(15.0, 13.0), (15.1, 13.0)], unit, pen)
+                trace(mut c, [(18.0, 11.0), (18.1, 11.0)], unit, pen)
+            }
+            .Camera => {
+                trace(mut c, [(9.5, 4.0), (14.5, 4.0), (17.0, 7.0), (22.0, 7.0), (22.0, 20.0), (2.0, 20.0), (2.0, 7.0), (7.0, 7.0), (9.5, 4.0)], unit, pen)
+                c.arc(ui.canvas.Pt.new(12.0 * unit, 13.0 * unit), 3.0 * unit, 0.0, 6.2831855, pen)
+            }
+            .Sliders => {
+                trace(mut c, [(3.0, 6.0), (13.0, 6.0)], unit, pen)
+                trace(mut c, [(19.0, 6.0), (21.0, 6.0)], unit, pen)
+                c.arc(ui.canvas.Pt.new(16.0 * unit, 6.0 * unit), 2.5 * unit, 0.0, 6.2831855, pen)
+                trace(mut c, [(3.0, 18.0), (5.0, 18.0)], unit, pen)
+                trace(mut c, [(11.0, 18.0), (21.0, 18.0)], unit, pen)
+                c.arc(ui.canvas.Pt.new(8.0 * unit, 18.0 * unit), 2.5 * unit, 0.0, 6.2831855, pen)
+            }
+            .Close => {
+                trace(mut c, [(18.0, 6.0), (6.0, 18.0)], unit, pen)
+                trace(mut c, [(6.0, 6.0), (18.0, 18.0)], unit, pen)
+            }
+        }
+    }
+    v.decorative()
+}
+
+fn message(act: Act) -> gamelord_player.play.Msg { .Control { act } }
+
+/// How a bar button looks.
+@derive(Copy)
+struct Look { icon: Icon, icon_size: f32 = 20.0, ink: ui.Color, hover: ui.Color, height: f32 = 36.0, pad: f32 = 10.0 }
+
+fn Look.bar(icon: Icon) -> Look { Look { icon, ink: white(1.0), hover: white(0.2) } }
+
+/// A button with an icon and, when `text` isn't empty, a caption. `name` is what a screen reader says.
+fn bar_button(mut v: ui.View<gamelord_player.play.Msg>, key: str, name: str, text: str, look: Look, act: Act) {
+    let body = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(look.pad, 0.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(look.hover) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: look.height }, align: .Center, gap: 8.0, style: body }) { mut v =>
+        v.on_click(message(act))
+        v.describe_label(name)
+        icon(mut v, "icon", look.icon, look.icon_size, look.ink)
+        if !text.is_empty() {
+            let caption = v.style(ui.Style { color: .Some(look.ink), font: ui.Font.sized(14.0, ui.FACE_MEDIUM) })
+            v.text("text", text, caption)
+        }
+    }
+}
+
+const SLIDER_WIDTH: f32 = 80.0
+const THUMB: f32 = 14.0
+
+/// The volume a pointer at `x` on the slider asks for.
+fn volume_at(x: f32) -> f32 { std.num.clamp((x - THUMB / 2.0) / (SLIDER_WIDTH - THUMB), 0.0, 1.0) }
+
+/// Sets the game's volume, or with `sfx` that of the interface sounds. `ui.kit.slider` can't be
+/// recoloured, and its accent is red.
+fn volume_slider(mut v: ui.View<gamelord_player.play.Msg>, key: str, name: str, volume: f32, sfx: bool) {
+    let travel = (SLIDER_WIDTH - THUMB) * volume
+    v.stack(key, ui.Box { w: .Fixed { pt: SLIDER_WIDTH }, h: .Fixed { pt: 24.0 } }) { mut v =>
+        v.on_drag { drag =>
+            if drag.kind is .Cancel { return .None }
+            let level = volume_at(drag.x - drag.rect.x)
+            .Some(message(if sfx { .SetSfxVolume { volume: level } } else { .SetVolume { volume: level } }))
+        }
+        v.describe_label(name)
+        v.canvas("track", ui.Size { w: SLIDER_WIDTH, h: 24.0 }) { mut c, _ =>
+            let pen = ui.canvas.StrokeStyle { width: 4.0, ink: white(0.3), caps: ui.CAP_ROUND }
+            let start = ui.canvas.Pt.new(2.0, 12.0)
+            c.line(start, ui.canvas.Pt.new(SLIDER_WIDTH - 2.0, 12.0), pen)
+            let thumb = ui.canvas.Pt.new(THUMB / 2.0 + travel, 12.0)
+            let lit = ui.canvas.StrokeStyle { ink: white(1.0), ..pen }
+            c.line(start, thumb, lit)
+            c.arc(thumb, THUMB / 4.0, 0.0, 6.2831855, ui.canvas.StrokeStyle { width: THUMB / 2.0, ..lit })
+        }
+        v.decorative()
+    }
+}
+
+fn menu_item(mut v: ui.View<gamelord_player.play.Msg>, key: str, label: str, chosen: bool, accent: ui.Color, act: Act) {
+    let style = v.style(ui.Style {
+        pad: ui.Insets.xy(16.0, 8.0)
+        bg: .Some(if chosen { white(0.1) } else { ui.Color.clear() })
+        hover_bg: .Some(white(0.1))
+    })
+    v.row(key, ui.Box { style }) { mut v =>
+        v.on_click(message(act))
+        let ink = v.style(ui.Style { color: .Some(if chosen { accent } else { white(0.8) }), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+        v.text("label", label, ink)
+    }
+}
+
+fn on_off(on: bool) -> str { if on { "ON" } else { "OFF" } }
+
+/// A setting that is on or off.
+fn switch_item(mut v: ui.View<gamelord_player.play.Msg>, key: str, label: str, on: bool, state: str, act: Act) {
+    let style = v.style(ui.Style { pad: ui.Insets.xy(16.0, 8.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.1)) })
+    v.row(key, ui.Box { align: .Center, justify: .SpaceBetween, style }) { mut v =>
+        v.on_click(message(act))
+        v.describe_label("$label, $state")
+        let ink = v.style(ui.Style { color: .Some(white(0.8)), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+        v.text("label", label, ink)
+        let lit = v.style(ui.Style { color: .Some(if on { green() } else { white(0.4) }), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
+        v.text("state", state, lit)
+    }
+}
+
+fn settings(mut v: ui.View<gamelord_player.play.Msg>, c: Controls) {
+    switch_item(mut v, "fps", "Show FPS", c.show_fps, on_off(c.show_fps), .ToggleFps)
+    switch_item(mut v, "hdr", "HDR", c.hdr_active, if c.hdr && !c.hdr_active { "UNAVAILABLE" } else { on_off(c.hdr) }, .ToggleHdr)
+    switch_item(mut v, "sfx", "UI Sounds", c.sfx, on_off(c.sfx), .ToggleSfx)
+    if c.sfx {
+        let row = v.style(ui.Style { pad: ui.Insets.xy(16.0, 6.0) })
+        v.row("sfx-volume", ui.Box { align: .Center, justify: .SpaceBetween, style: row }) { mut v =>
+            let ink = v.style(ui.Style { color: .Some(white(0.5)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+            v.text("label", "SFX Vol", ink)
+            volume_slider(mut v, "slider", "UI sound volume", c.sfx_volume, true)
+        }
+    }
+}
+
+/// The open menu, sitting on the control bar above the button that opened it.
+fn menu(mut v: ui.View<gamelord_player.play.Msg>, c: Controls) {
+    if c.menu == .Closed { return }
+    // The shader button is one button in from the right.
+    let right = if c.menu == .Shader { SIDE_PAD + 48.0 } else { SIDE_PAD }
+    let place = ui.Insets { left: SIDE_PAD + 180.0, top: 0.0, right, bottom: BOTTOM_HEIGHT + 8.0, specified: true }
+    let left = c.menu == .Speed
+    v.col("menu", ui.Box { h: .Fill, justify: .End, align: if left { .Start } else { .End }, pad: place }) { mut v =>
+        let panel = v.style(ui.Style { bg: .Some(black(0.95)), radius: 8.0, pad: ui.Insets.xy(0.0, 4.0), overlay: true, blocks_input: false, opacity: c.menu_alpha })
+        let width: f32 = match c.menu { .Speed => 130.0, .Settings => 200.0, _ => 160.0 }
+        v.col("panel", ui.Box { w: .Fixed { pt: width }, style: panel }) { mut v =>
+            if c.menu == .Settings {
+                settings(mut v, c)
+            } else if left {
+                let speeds: [u32; 5] = [1, 2, 3, 4, 8]
+                for i in 0..5u64 {
+                    let speed = speeds[i]
+                    let label = if speed == 1 { "1x (Normal)" } else { "${speed}x" }
+                    menu_item(mut v, "speed-$speed", label, c.speed == speed, yellow(), .SetSpeed { speed })
+                }
+            } else {
+                menu_item(mut v, "pixel", "Pixel Perfect", c.shader == .Pixel, blue(), .SetShader { shader: .Pixel })
+                menu_item(mut v, "crt", "CRT Geom", c.shader == .CrtGeom, blue(), .SetShader { shader: .CrtGeom })
+            }
+        }
+    }
+}
+
+fn title_bar(mut v: ui.View<gamelord_player.play.Msg>, title: str, core: str) {
+    let bar = v.style(ui.Style { bg: .Some(black(0.8)), pad: ui.Insets.xy(16.0, 0.0) })
+    v.row("title-bar", ui.Box { h: .Fixed { pt: TOP_HEIGHT }, align: .Center, style: bar }) { mut v =>
+        v.spacer("balance", .Fixed { pt: 28.0 }, .Fixed { pt: 1.0 })
+        v.row("name", ui.Box { justify: .Center, align: .Center, gap: 12.0 }) { mut v =>
+            let bold = v.style(ui.Style { color: .Some(white(1.0)), font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD) })
+            let muted = v.style(ui.Style { color: .Some(white(0.6)), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+            v.text("title", title, bold)
+            v.text("core", core, muted)
+        }
+        let look = Look { icon: .Close, icon_size: 16.0, ink: white(0.65), hover: ui.Color.srgb(239u8, 68u8, 68u8, 0.8), height: 28.0, pad: 6.0 }
+        bar_button(mut v, "close", "Close", "", look, .Close)
+    }
+}
+
+fn caption_for(name: str, key: str, width: f32) -> str {
+    if width >= SHORTCUTS_WIDTH { "$name ($key)" } else if width >= LABELS_WIDTH { name.clone() } else { "" }
+}
+
+fn control_bar(mut v: ui.View<gamelord_player.play.Msg>, c: Controls, width: f32) {
+    let bar = v.style(ui.Style { bg: .Some(black(0.8)), pad: ui.Insets.xy(SIDE_PAD, 0.0) })
+    v.row("control-bar", ui.Box { h: .Fixed { pt: BOTTOM_HEIGHT }, align: .Center, justify: .SpaceBetween, style: bar }) { mut v =>
+        v.row("playback", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            bar_button(mut v, "pause", if c.paused { "Resume" } else { "Pause" }, "", Look.bar(if c.paused { .Play } else { .Pause }), .TogglePause)
+            bar_button(mut v, "reset", "Reset", "", Look.bar(.Reset), .Reset)
+            bar_button(mut v, "screenshot", "Screenshot", "", Look.bar(.Camera), .Screenshot)
+            v.row("fast", ui.Box { w: .Hug, align: .Center }) { mut v =>
+                let fast = c.speed > 1
+                let look = Look { ink: if fast { yellow() } else { white(1.0) }, ..Look.bar(.FastForward) }
+                bar_button(mut v, "toggle", "Fast forward", if fast { "${c.speed}x" } else { "" }, look, .ToggleFast)
+                let chevron = Look { icon: .ChevronDown, icon_size: 14.0, ink: white(0.6), hover: white(0.1), height: 24.0, pad: 4.0 }
+                bar_button(mut v, "menu", "Speed options", "", chevron, .Toggle { menu: .Speed })
+            }
+        }
+        v.row("states", ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+            let caption = v.style(ui.Style { color: .Some(white(1.0)), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+            v.text("caption", "Slot:", caption)
+            v.spacer("gap", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
+            for i in 0..5u64 {
+                let slot = i.to_u32()
+                let chosen = c.slot == slot
+                let style = v.style(ui.Style {
+                    radius: 4.0
+                    bg: .Some(if chosen { blue() } else { white(0.1) })
+                    hover_bg: .Some(if chosen { blue() } else { white(0.2) })
+                })
+                v.row("slot-$slot", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style }) { mut v =>
+                    v.on_click(message(.SelectSlot { slot }))
+                    let digit = v.style(ui.Style { color: .Some(if chosen { white(1.0) } else { white(0.6) }), font: ui.Font.sized(14.0, ui.FACE_MEDIUM) })
+                    v.text("digit", "$slot", digit)
+                }
+            }
+            bar_button(mut v, "save", "Save state", caption_for("Save", "F5", width), Look { icon_size: 16.0, ..Look.bar(.Save) }, .Save)
+            bar_button(mut v, "load", "Load state", caption_for("Load", "F9", width), Look { icon_size: 16.0, ..Look.bar(.Folder) }, .Load)
+        }
+        v.row("extras", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            let silent = c.gain() == 0.0
+            bar_button(mut v, "mute", if c.muted { "Unmute" } else { "Mute" }, "", Look.bar(if silent { .SpeakerMuted } else { .Speaker }), .ToggleMute)
+            volume_slider(mut v, "volume", "Volume", c.gain(), false)
+            if c.controllers > 0 {
+                icon(mut v, "controllers", .Gamepad, 18.0, green())
+            }
+            bar_button(mut v, "shader", "Shader", "", Look.bar(.Screen), .Toggle { menu: .Shader })
+            bar_button(mut v, "settings", "Settings", "", Look.bar(.Sliders), .Toggle { menu: .Settings })
+        }
+    }
+}
+
+/// Draws the controls inside a full-window stack. Nothing is declared while they are away, so they
+/// cost nothing during play.
+pub fn draw(mut v: ui.View<gamelord_player.play.Msg>, c: Controls, title: str, core: str) {
+    if c.show_fps {
+        v.col("fps", ui.Box { align: .Start, pad: ui.Insets.all(8.0) }) { mut v =>
+            let badge = v.style(ui.Style { bg: .Some(black(0.6)), radius: 4.0, pad: ui.Insets.xy(8.0, 4.0), overlay: true, blocks_input: false })
+            v.row("badge", ui.Box { w: .Hug, style: badge }) { mut v =>
+                let ink = v.style(ui.Style { color: .Some(green()), font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO) })
+                v.text("text", if c.hdr_active { "${c.fps} FPS · HDR" } else { "${c.fps} FPS" }, ink)
+            }
+        }
+    }
+    if c.bars > 0.0 {
+        let left = 1.0 - c.bars
+        let shown = 1.0 - left * left
+        let width = v.width()
+        // Each bar keeps its size and is uncovered from the window's edge.
+        let clip = v.style(ui.Style { overlay: true, blocks_input: false, clip_children: true, opacity: shown })
+        v.col("bars", ui.Box { h: .Fill, justify: .SpaceBetween }) { mut v =>
+            v.col("top", ui.Box { h: .Fixed { pt: TOP_HEIGHT * shown }, justify: .End, style: clip }) { mut v => title_bar(mut v, title, core) }
+            v.col("bottom", ui.Box { h: .Fixed { pt: BOTTOM_HEIGHT * shown }, style: clip }) { mut v => control_bar(mut v, c, width) }
+        }
+        menu(mut v, c)
+    }
+    if c.notice_alpha > 0.0 {
+        v.col("notice", ui.Box { align: .Center, pad: ui.Insets { left: 0.0, top: TOP_HEIGHT + 16.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+            let pill = v.style(ui.Style { bg: .Some(black(0.8)), radius: 8.0, pad: ui.Insets.xy(16.0, 8.0), overlay: true, blocks_input: false, opacity: c.notice_alpha })
+            v.row("pill", ui.Box { w: .Hug, style: pill }) { mut v =>
+                let ink = v.style(ui.Style { color: .Some(white(1.0)), font: ui.Font.sized(14.0, ui.FACE_MEDIUM) })
+                v.text("text", c.notice.text(), ink)
+            }
+        }
+    }
+}

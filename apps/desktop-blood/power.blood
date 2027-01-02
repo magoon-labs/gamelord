@@ -1,0 +1,271 @@
+/// The screen coming on when a game starts and going off when it closes, in the style of the
+/// system's own display. Ported from the Electron app's `components/animations`.
+namespace gamelord_player.power
+
+/// The kind of screen a system was played on.
+@derive(Copy, Eq, Show)
+pub enum Display { Crt, Handheld, Portable }
+
+/// The display a ROM's system had, going by the file's extension; a television if it isn't known.
+pub fn Display.from_rom(path: str) -> Display {
+    let parts = path.split(".")
+    match parts[parts.len() - 1] {
+        "gb" | "GB" | "gbc" | "GBC" | "gba" | "GBA" | "nds" | "NDS" => .Handheld
+        "cso" | "CSO" | "pbp" | "PBP" => .Portable
+        _ => .Crt
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Phase { Starting, On, Stopping, Off }
+
+const MS: u64 = 1000000
+
+fn length_ns(display: Display, stopping: bool) -> u64 {
+    match display {
+        .Crt => if stopping { 500 * MS } else { 800 * MS }
+        .Handheld => if stopping { 450 * MS } else { 700 * MS }
+        .Portable => if stopping { 400 * MS } else { 500 * MS }
+    }
+}
+
+pub struct Power {
+    display: Display = .Crt
+    phase: Phase = .On
+    started_ns: u64 = 0
+    /// How far through the animation is, 0 to 1.
+    progress: f32 = 0.0
+}
+
+/// Whether there is an animation to draw. A screen that has gone off stays drawn, as black.
+pub fn Power.showing(p: Power) -> bool { p.phase != .On }
+
+pub fn Power.begin(mut p: Power, phase: Phase, now_ns: u64) {
+    p.phase = phase
+    p.started_ns = now_ns
+    p.progress = 0.0
+}
+
+/// Moves the animation along with the emulated frames, for the reason given at `Controls.bars`.
+pub fn Power.tick(mut p: Power, now_ns: u64) {
+    if p.phase != .Starting && p.phase != .Stopping { return }
+    let stopping = p.phase == .Stopping
+    let elapsed = now_ns - std.num.min(p.started_ns, now_ns)
+    p.progress = std.num.min(elapsed.to_f32() / length_ns(p.display, stopping).to_f32(), 1.0)
+    if p.progress == 1.0 { p.phase = if stopping { .Off } else { .On } }
+}
+
+/// The image the shader is drawn through carries its inputs in its alpha channels, which aren't
+/// colour converted: the progress, then the display's scale in eighths.
+pub fn Power.inputs(p: Power, scale: f32) -> Vec<u8> {
+    let eighths = std.num.clamp(scale / 8.0, 0.0, 1.0)
+    [0, 0, 0, (p.progress * 255.0).to_u8(), 0, 0, 0, (eighths * 255.0).to_u8()]
+}
+
+pub fn Power.source(p: Power) -> str {
+    let draw = match p.display { .Crt => "crt", .Handheld => "handheld", .Portable => "portable" }
+    let stopping = p.phase == .Stopping || p.phase == .Off
+    let way = if stopping { "off" } else { "on" }
+    "$SHARED\n$CRT\n$LCD\nfn image_effect(uv: vec2<f32>, out_px: vec2<f32>) -> vec4<f32> { return ${draw}_$way(screen(uv, out_px)); }\n"
+}
+
+const SHARED: str = r##"
+const BLUE = vec3<f32>(100.0, 200.0, 255.0) / 255.0;
+
+struct Screen {
+    progress: f32,
+    size: vec2<f32>, // in points
+    at: vec2<f32>,   // in points from the middle
+}
+
+fn screen(uv: vec2<f32>, out_px: vec2<f32>) -> Screen {
+    let scale = max(textureLoad(image_tex, vec2<i32>(1, 0), 0).a * 8.0, 0.25);
+    let size = out_px / scale;
+    return Screen(textureLoad(image_tex, vec2<i32>(0, 0), 0).a, size, (uv - 0.5) * size);
+}
+
+// The part of `s.progress` between `from_` and `to`, as 0 to 1.
+fn part(s: Screen, from_: f32, to: f32) -> f32 { return clamp((s.progress - from_) / (to - from_), 0.0, 1.0); }
+
+// Close to CSS's ease-in and ease-out.
+fn ease_in(t: f32) -> f32 { return pow(t, 1.68); }
+fn ease_out(t: f32) -> f32 { return 1.0 - pow(1.0 - t, 1.68); }
+
+// Layers are stacked as a browser does: premultiplied, on sRGB values.
+fn over(below: vec4<f32>, color: vec3<f32>, alpha: f32) -> vec4<f32> {
+    return vec4<f32>(color * alpha, alpha) + below * (1.0 - alpha);
+}
+
+// The stack as a colour to blend in linear light. A see-through layer covers the game about as much
+// as it would in sRGB, which takes more of a dark layer than of a light one.
+fn finish(stack: vec4<f32>) -> vec4<f32> {
+    if (stack.a <= 0.0) { return vec4<f32>(0.0); }
+    let c = clamp(stack.rgb / stack.a, vec3<f32>(0.0), vec3<f32>(1.0));
+    let linear_ = select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+    let light = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return vec4<f32>(linear_, mix(1.0 - pow(1.0 - stack.a, 2.2), pow(stack.a, 2.2), light));
+}
+
+fn hash(p: vec2<f32>) -> f32 {
+    var q = fract(vec3<f32>(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+"##
+
+const CRT: str = r##"
+fn inside(at: vec2<f32>, half: vec2<f32>) -> f32 {
+    let d = half - abs(at) + 0.5;
+    return clamp(min(d.x, d.y), 0.0, 1.0);
+}
+
+fn soft_step(x: f32) -> f32 { return 0.5 + 0.5 * sign(x) * sqrt(1.0 - exp(-1.2732 * x * x)); }
+
+// A CSS box shadow with no offset: a box grown by `spread`, blurred.
+fn glow(at: vec2<f32>, half: vec2<f32>, blur: f32, spread: f32) -> f32 {
+    let r = 0.70711 * blur;
+    let h = half + spread;
+    return (soft_step((at.x + h.x) / r) - soft_step((at.x - h.x) / r)) * (soft_step((at.y + h.y) / r) - soft_step((at.y - h.y) / r));
+}
+
+// How far out in the ellipse that reaches the box's corners.
+fn radius(at: vec2<f32>, half: vec2<f32>) -> f32 { return length(at / (half * 1.41421)); }
+
+fn scanlines(stack: vec4<f32>, s: Screen, alpha: f32) -> vec4<f32> {
+    return over(stack, vec3<f32>(0.0), alpha * step(1.0, (s.at.y + s.size.y * 0.5) % 2.0));
+}
+
+// A bright line across the middle with a white and a blue glow.
+fn line(stack: vec4<f32>, s: Screen, width: f32, white: vec3<f32>, blue: vec3<f32>) -> vec4<f32> {
+    let half = vec2<f32>(width * 0.5, 1.0);
+    var c = over(stack, BLUE, blue.x * glow(s.at, half, blue.y, blue.z));
+    c = over(c, vec3<f32>(1.0), white.x * glow(s.at, half, white.y, white.z));
+    return over(c, vec3<f32>(1.0), inside(s.at, half));
+}
+
+fn crt_on(s: Screen) -> vec4<f32> {
+    var c = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    if (s.progress < 0.15) {
+        c = line(c, s, 0.8 * s.size.x * ease_out(part(s, 0.0, 0.15)), vec3<f32>(0.8, 20.0, 5.0), vec3<f32>(0.5, 40.0, 10.0));
+    } else if (s.progress < 0.75) {
+        let t = part(s, 0.15, 0.5);
+        var box = vec2<f32>(mix(0.8, 0.95, ease_out(min(t * 2.0, 1.0))) * s.size.x, mix(2.0, s.size.y * 0.5, ease_out(min(t * 2.0, 1.0))));
+        if (t > 0.5) { box = mix(vec2<f32>(0.95, 0.5) * s.size, s.size, ease_out(t * 2.0 - 1.0)); }
+        let half = box * 0.5;
+        if (inside(s.at, half) > 0.0) {
+            c = over(c, BLUE, 0.15 * clamp(1.0 - radius(s.at, half) / 0.7, 0.0, 1.0));
+            c = scanlines(c, s, 0.09);
+            if (s.progress >= 0.5) {
+                let grain = floor(s.at) + floor(s.progress * 32.0) * vec2<f32>(37.0, 91.0);
+                let speck = vec3<f32>(hash(grain), hash(grain + 11.3), hash(grain + 27.9));
+                c = over(c, 0.3 + 0.7 * speck, 0.15 * mix(0.3, 0.9, hash(grain + 51.7)));
+            }
+        }
+    } else {
+        c.a = 1.0 - smoothstep(0.0, 1.0, part(s, 0.75, 1.0));
+    }
+    return finish(c);
+}
+
+fn crt_off(s: Screen) -> vec4<f32> {
+    var c = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    if (s.progress < 0.35) {
+        // The picture falls to a thin strip, then to a line, glowing more as it goes.
+        let t = part(s, 0.0, 0.35);
+        let fall = ease_in(min(t / 0.6, 1.0));
+        let settle = ease_in(clamp((t - 0.6) / 0.4, 0.0, 1.0));
+        let half = vec2<f32>(s.size.x, mix(mix(s.size.y, 8.0, fall), 2.0, settle)) * 0.5;
+        if (inside(s.at, half) > 0.0) {
+            let r = radius(s.at, half);
+            c = over(c, BLUE, select(mix(0.1, 0.0, clamp((r - 0.4) / 0.3, 0.0, 1.0)), mix(0.25, 0.1, r / 0.4), r < 0.4));
+            c = scanlines(c, s, 0.12);
+        }
+        let outside = 1.0 - inside(s.at, half);
+        c = over(c, BLUE, outside * mix(0.3 * fall, 0.4, settle) * glow(s.at, half, mix(40.0, 30.0, settle), 8.0));
+        c = over(c, mix(BLUE, vec3<f32>(1.0), fall), outside * mix(mix(0.1, 0.5, fall), 0.7, settle) * glow(s.at, half, mix(mix(30.0, 20.0, fall), 15.0, settle), 4.0));
+    } else if (s.progress < 0.6) {
+        c = line(c, s, mix(s.size.x, 6.0, ease_in(part(s, 0.35, 0.6))), vec3<f32>(0.7, 15.0, 4.0), vec3<f32>(0.4, 30.0, 8.0));
+    } else if (s.progress < 0.8) {
+        let t = part(s, 0.6, 0.8);
+        let first = ease_out(min(t * 2.0, 1.0));
+        let second = ease_out(max(t * 2.0 - 1.0, 0.0));
+        let k = mix(mix(1.0, 0.8, first), 0.0, second);
+        let r = length(s.at);
+        c = over(c, BLUE, 0.3 * k * soft_step((23.0 * k - r) / (28.3 * k + 0.01)));
+        c = over(c, vec3<f32>(1.0), 0.6 * k * soft_step((13.0 * k - r) / (14.1 * k + 0.01)));
+        c = over(c, vec3<f32>(1.0), k * clamp(3.0 * k - r + 0.5, 0.0, 1.0));
+    }
+    return finish(c);
+}
+"##
+
+// The Electron versions of these cut straight to and from the game; here they fade.
+const LCD: str = r##"
+const GREEN = vec3<f32>(144.0, 160.0, 144.0) / 255.0;
+const DARK_GREEN = vec3<f32>(56.0, 72.0, 56.0) / 255.0;
+
+fn pixel_grid(stack: vec4<f32>, s: Screen, opacity: f32) -> vec4<f32> {
+    let cell = (s.at + s.size * 0.5) % 3.0;
+    return over(over(stack, vec3<f32>(0.0), 0.12 * opacity * step(cell.y, 1.0)), vec3<f32>(0.0), 0.12 * opacity * step(cell.x, 1.0));
+}
+
+fn handheld_on(s: Screen) -> vec4<f32> {
+    let lit = ease_out(part(s, 0.2, 0.55));
+    var c = vec4<f32>(mix(DARK_GREEN, GREEN, lit), 1.0);
+    c = pixel_grid(c, s, mix(0.6, 0.3, lit));
+    c = over(c, vec3<f32>(0.0), mix(mix(0.85, 0.4, lit), 0.0, ease_out(part(s, 0.55, 1.0))));
+    return finish(c * (1.0 - smoothstep(0.0, 1.0, part(s, 0.55, 1.0))));
+}
+
+fn handheld_off(s: Screen) -> vec4<f32> {
+    let arrive = ease_out(part(s, 0.0, 0.3));
+    let hold = ease_in(part(s, 0.3, 0.65));
+    let dim = ease_in(part(s, 0.65, 1.0));
+    var c = over(vec4<f32>(0.0), mix(GREEN, vec3<f32>(0.0), dim), mix(0.5 * arrive, 1.0, hold));
+    c = pixel_grid(c, s, 0.4 * arrive * (1.0 - dim));
+    return finish(over(c, vec3<f32>(0.0), mix(mix(0.3 * arrive, 0.6, hold), 1.0, dim)));
+}
+
+fn portable_on(s: Screen) -> vec4<f32> {
+    let lit = ease_out(part(s, 0.0, 0.35));
+    let color = mix(vec3<f32>(17.0 / 255.0), vec3<f32>(1.0), lit);
+    return finish(vec4<f32>(color, 1.0) * (1.0 - ease_out(part(s, 0.35, 1.0))));
+}
+
+fn portable_off(s: Screen) -> vec4<f32> {
+    let dim = ease_in(part(s, 0.45, 1.0));
+    let alpha = mix(0.9 * ease_in(part(s, 0.0, 0.45)), 1.0, dim);
+    return finish(vec4<f32>(vec3<f32>(1.0 - dim), 1.0) * alpha);
+}
+"##
+
+test "the display follows the system and defaults to a television" {
+    assert Display.from_rom("/roms/a.b/Game.gba") == .Handheld
+    assert Display.from_rom("/roms/Game.nes") == .Crt
+    assert Display.from_rom("noextension") == .Crt
+    assert Display.from_rom("Game.cso") == .Portable
+}
+
+test "coming on ends by itself and going off ends black, never back at the game" {
+    let p = Power {}
+    p.begin(.Starting, 1000 * MS)
+    assert p.showing()
+    p.tick(1400 * MS)
+    assert p.progress > 0.49 && p.progress < 0.51 && p.phase == .Starting
+    p.tick(1800 * MS)
+    assert p.phase == .On && !p.showing()
+    p.begin(.Stopping, 5000 * MS)
+    p.tick(5499 * MS)
+    assert p.phase == .Stopping
+    p.tick(9000 * MS)
+    assert p.phase == .Off && p.showing() && p.progress == 1.0
+    p.tick(9001 * MS)
+    assert p.phase == .Off
+}
+
+test "a clock that reads earlier than the start holds the animation at its beginning" {
+    let p = Power { display: .Portable }
+    p.begin(.Starting, 1000 * MS)
+    p.tick(900 * MS)
+    assert p.progress == 0.0 && p.phase == .Starting
+}

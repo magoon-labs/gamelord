@@ -1,0 +1,164 @@
+/// Runs the host against `test_core.c`, loaded as a real core would be.
+namespace gamelord_player.host
+
+fn launch(rom: str) -> Launch needs { std.sys.Env } {
+    let core = std.sys.Env.var("GAMELORD_TEST_CORE") ?? "set GAMELORD_TEST_CORE, see build-patched.sh"
+    Launch { core_path: core, rom_path: rom.clone(), system_dir: "/the/system", save_dir: "/the/saves" }
+}
+
+/// Writes a ROM and starts it.
+fn play(name: str, contents: str) needs { std.sys.Env, std.sys.Fs, std.Unsafe, Libretro } fails { CoreError, std.sys.IoError } {
+    let directory = std.sys.Env.var("GAMELORD_TEST_ROMS") ?? "."
+    let path = "$directory/$name.test"
+    std.sys.Fs.write(path, std.bytes.of_str(contents))?
+    start(launch(path))?
+}
+
+/// The test core's report on what it was given.
+fn report() -> str needs { std.Unsafe, Libretro } {
+    let data = save_state() ?? Vec.new()
+    let end = std.bytes.find_byte(data.view_of(), 0, data.len(), 0)
+    std.text.from_utf8_slice(data.view_of()[0..end]) ?? "not text"
+}
+
+test "nothing works before a core is open, and nothing crashes" {
+    provide { std.Unsafe } { provide { Libretro } {
+        run()
+        reset()
+        close()
+        assert save_state() is .None && !load_state([1, 2, 3])
+        assert frame().pixels.is_empty() && name() == ""
+    } }
+}
+
+test "a missing core, a file that isn't a core and a missing ROM each say so" {
+    provide { std.sys.Host, std.Unsafe } { provide { Libretro } {
+        let missing = try start(Launch { core_path: "/nonexistent/core.so", rom_path: "/x" })
+        assert missing is .Err(e) && e.message.contains("/nonexistent/core.so")
+        let other = try start(Launch { core_path: "libm.so.6", rom_path: "/x" })
+        assert other is .Err(e) && e.message.contains("retro_")
+        let rom = try start(launch("/nonexistent/rom.nes"))
+        assert rom is .Err(e) && e.message.contains("/nonexistent/rom.nes")
+    } }
+}
+
+test "a rejected ROM leaves the host ready for another" {
+    provide { std.sys.Host, std.Unsafe } { provide { Libretro } {
+        let rejected = try { play("rejected", "X")?; true } catch { CoreError { .. } => false, std.sys.IoError { .. } => true }
+        assert !rejected
+        play("accepted", "1")?
+        close()
+    } }
+}
+
+test "the core gets its ROM, folders and defaults" {
+    provide { std.sys.Host, std.Unsafe } { provide { Libretro } {
+        play("given", "1 twelve byte")?
+        defer close()
+        run()
+        let said = report()
+        assert said.contains("given.test size=13 system=/the/system save=/the/saves dupe=1 updated=0 option=0null unknown=0")
+        assert name() == "Test Core"
+        assert fps() == 50.5 && sample_rate() == 32000.0 && aspect() == 1.5
+    } }
+}
+
+test "every pixel format becomes the same picture, without the padding" {
+    provide { std.sys.Host, std.Unsafe } { provide { Libretro } {
+        let want: Vec<u8> = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]
+        for format in ["0", "1", "2"] {
+            play("format$format", format)?
+            run()
+            let picture = frame()
+            assert picture.w == 2 && picture.h == 2 && picture.pixels == want
+            close()
+        }
+    } }
+}
+
+test "a repeated frame keeps the picture" {
+    provide { std.sys.Host, std.Unsafe } { provide { Libretro } {
+        play("repeat", "1")?
+        defer close()
+        run()
+        run()
+        let before = frame()
+        run()
+        assert frame().pixels == before.pixels && !before.pixels.is_empty()
+    } }
+}
+
+test "sound comes out in order, in pieces of any size, and only once" {
+    provide { std.sys.Host, std.Unsafe } { provide { Libretro } {
+        play("sound", "1")?
+        defer close()
+        run()
+        let piece: Vec<i16> = Vec.filled(4, 0)
+        assert take_audio(mut piece) == 4 && piece == [1, -1, 2, -2]
+        assert take_audio(mut piece) == 2 && piece[0] == 3 && piece[1] == -3
+        assert take_audio(mut piece) == 0
+        assert report().contains("taken=2")
+    } }
+}
+
+test "sound nobody takes drops the oldest" {
+    provide { std.sys.Host, std.Unsafe } { provide { Libretro } {
+        play("backlog", "1")?
+        defer close()
+        for _ in 0..20000 { run() }
+        let all: Vec<i16> = Vec.filled(AUDIO_CAPACITY + 100, 0)
+        let taken = take_audio(mut all)
+        assert taken <= AUDIO_CAPACITY && taken > AUDIO_CAPACITY / 2
+        assert all[taken - 1] == -3 && all[taken - 2] == 3
+    } }
+}
+
+test "buttons reach the port they were set on" {
+    provide { std.sys.Host, std.Unsafe } { provide { Libretro } {
+        play("buttons", "1")?
+        defer close()
+        set_pad(0, 1 << 8)
+        set_pad(1, 33)
+        set_pad(9, 1)
+        run()
+        assert report().contains("a=1 b=0 mask=33 port9=0 mouse=0")
+    } }
+}
+
+test "a state is saved and restored, and one of the wrong size is refused" {
+    provide { std.sys.Host, std.Unsafe } { provide { Libretro } {
+        play("state", "1")?
+        defer close()
+        run()
+        let .Some(state) = save_state() else { assert false; return }
+        run()
+        assert report().contains("frames=2")
+        assert load_state(state) && report().contains("frames=1")
+        assert !load_state([1, 2, 3])
+    } }
+}
+
+test "a reset restarts the core, which may change its shape" {
+    provide { std.sys.Host, std.Unsafe } { provide { Libretro } {
+        play("reset", "1")?
+        defer close()
+        run()
+        reset()
+        assert aspect() == 2.0
+        run()
+        assert report().contains("frames=1")
+    } }
+}
+
+test "a save slot on disk brings the game back" {
+    provide { std.sys.Host, std.Unsafe } { provide { Libretro } {
+        let directory = "${std.sys.Env.var("GAMELORD_TEST_ROMS") ?? "."}/slots"
+        play("slots", "1")?
+        defer close()
+        run()
+        assert gamelord_player.states.save(directory, 2) == .Saved { slot: 2 }
+        run()
+        assert gamelord_player.states.load(directory, 2) == .Loaded { slot: 2 } && report().contains("frames=1")
+        assert gamelord_player.states.load(directory, 3) == .Empty { slot: 3 }
+    } }
+}

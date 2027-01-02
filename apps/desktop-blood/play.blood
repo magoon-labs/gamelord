@@ -1,0 +1,476 @@
+/// Windowed player: runs a core in a `pkg/ui` window with sound, keyboard and gamepad input.
+/// The player itself: `gamelord-player CORE ROM`.
+namespace gamelord_player.play
+
+@derive(Copy, Eq)
+pub enum Msg {
+    /// The next emulated frame is due.
+    Tick
+    /// A joypad button (libretro `RETRO_DEVICE_ID_JOYPAD_*` bit index) was pressed or released.
+    Pad { bit: u32, down: bool }
+    /// The window's size, scale or focus changed.
+    Window { focused: bool }
+    Control { act: gamelord_player.overlay.Act }
+}
+
+pub struct State {
+    /// Held joypad buttons, one bit per libretro joypad id.
+    pad: u32 = 0
+    controls: gamelord_player.overlay.Controls = gamelord_player.overlay.Controls {}
+    power: gamelord_player.power.Power = gamelord_player.power.Power {}
+    /// What `power` is drawn through; none until its first upload.
+    power_image: ui.ImageId = ui.ImageId.none()
+    /// When the next emulated frame is due, on the runner's clock.
+    next_frame_ns: u64 = 0
+    /// The picture's width over its height, allowing for non-square pixels.
+    aspect: f32 = 1.3333334
+    focused: bool = false
+    /// The uploaded video frame; none until the first upload.
+    screen: ui.ImageId = ui.ImageId.none()
+}
+
+const WINDOW_HEIGHT: f32 = 720.0
+const AUDIO_LATENCY_US: u32 = 64000
+/// How often a changed in-game save goes to disk, so a crash loses little.
+const BATTERY_INTERVAL_NS: u64 = 5000000000
+
+/// The ALSA output in `audio_out.c`.
+extern service AudioOut {
+    fn open(sample_rate: u32, latency_us: u32) -> i32 = "gl_audio_out_open"
+    fn write(samples: [i16]) = "gl_audio_out_write"
+    fn delay() -> u32 = "gl_audio_out_delay"
+    fn underruns() -> u64 = "gl_audio_out_underruns"
+    fn dropped() -> u64 = "gl_audio_out_dropped"
+    fn close() = "gl_audio_out_close"
+}
+
+/// The libretro joypad bit a key drives, if any.
+fn pad_bit(key: ui.KeyIn) -> Option<u32> {
+    match key {
+        .Up => .Some(4)
+        .Down => .Some(5)
+        .Left => .Some(6)
+        .Right => .Some(7)
+        .Enter => .Some(3)
+        .Backspace => .Some(2)
+        // 'z' is A and 'x' is B, as in the Electron app.
+        .Char { ch } => if ch == 122u32 || ch == 90u32 { .Some(8) } else if ch == 120u32 || ch == 88u32 { .Some(0) } else { .None }
+        _ => .None
+    }
+}
+
+fn pad_reply(key: ui.KeyIn, down: bool) -> ui.Reply<Msg> {
+    match pad_bit(key) {
+        .Some(bit) => .Send(Msg.Pad { bit, down })
+        .None => .Pass
+    }
+}
+
+/// The largest size with the picture's aspect ratio that fits in the window.
+fn fit(window: ui.Size, aspect: f32) -> ui.Size {
+    if window.w > window.h * aspect {
+        ui.Size { w: window.h * aspect, h: window.h }
+    } else {
+        ui.Size { w: window.w, h: window.w / aspect }
+    }
+}
+
+/// The control a key drives, if any.
+fn shortcut(key: ui.KeyIn, shader: gamelord_player.shaders.Preset) -> Option<gamelord_player.overlay.Act> {
+    match key {
+        .Space => .Some(.TogglePause)
+        .Tab => .Some(.ToggleFast)
+        .F { n } => match n {
+            1 => .Some(.SetShader { shader: shader.next() })
+            5 => .Some(.Save)
+            9 => .Some(.Load)
+            _ => .None
+        }
+        _ => .None
+    }
+}
+
+fn draw(s: State, title: str, core: str, mut v: ui.View<Msg>) {
+    let picture = fit(ui.Size { w: v.width(), h: v.height() }, s.aspect)
+    let black = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 1.0)) })
+    let shader = s.controls.shader
+    v.stack("root", ui.Box { h: .Fill, style: black }) { mut v =>
+        v.col("picture", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.image("screen", picture, s.screen)
+        }
+        gamelord_player.overlay.draw(mut v, s.controls, title, core)
+        if s.power.showing() {
+            let above = v.style(ui.Style { overlay: true, blocks_input: false })
+            v.col("power", ui.Box { h: .Fill, style: above }) { mut v =>
+                v.image("screen", ui.Size { w: v.width(), h: v.height() }, s.power_image)
+            }
+        }
+    }
+    v.on_input { move event =>
+        match event.kind {
+            .Down { .. } => .Take
+            .Key { key, repeat } => match shortcut(key, shader) {
+                .Some(act) => if repeat { .Take } else { .Send(Msg.Control { act }) }
+                .None => pad_reply(key, true)
+            }
+            .KeyUp { key } => pad_reply(key, false)
+            // Letter presses arrive as text; their releases arrive as `KeyUp`.
+            .Text { text } => if text.len() == 1 { pad_reply(.Char { ch: text.byte(0).to_u32() }, true) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Tick => {
+            if !s.focused {
+                s.focused = true
+                cmds.focus(ui.key("root"))
+            }
+            // `next_frame_ns` is the time to within a frame.
+            s.controls.tick(s.next_frame_ns)
+            s.power.tick(s.next_frame_ns)
+        }
+        .Pad { bit, down } => {
+            let mask = 1u32 << bit
+            s.pad = if down { s.pad | mask } else { s.pad & ~mask }
+        }
+        // Key releases stop arriving once the window loses focus.
+        .Window { focused } => if !focused { s.pad = 0 }
+        .Control { act } => {
+            // The game is over once the screen starts going off.
+            if s.power.phase == .Stopping || s.power.phase == .Off { return }
+            s.controls.act(act)
+            if act == .Close {
+                s.controls.dismiss()
+                s.power.begin(.Stopping, s.next_frame_ns)
+            }
+            // A clicked button takes the keyboard; hand it back to the game.
+            cmds.focus(ui.key("root"))
+        }
+    }
+}
+
+/// Scales the first `count` samples by `gain`.
+fn scale(mut samples: Vec<i16>, count: u64, gain: f32) {
+    if gain == 1.0 { return }
+    for i in 0..count { samples[i] = (samples[i].to_f32() * gain).to_i16() }
+}
+
+/// Parses `--name VALUE` from the arguments after the core and ROM paths.
+fn option(args: Vec<str>, name: str) -> Option<str> {
+    for i in 2..args.len() {
+        if args[i] == name && i + 1 < args.len() { return .Some(args[i + 1].clone()) }
+    }
+    .None
+}
+
+/// Says in a window why a game started from the library can't run, as nobody sees its output.
+fn show_error(game: str, message: str) needs { ui.WindowHost } {
+    let _ = ui.app.run("GameLord", 560.0, 220.0, message.clone(), { text, mut v =>
+        let page = v.style(ui.Style { bg: .Some(ui.Color.srgb(10u8, 12u8, 18u8, 1.0)), pad: ui.Insets.all(24.0) })
+        v.col("error", ui.Box { h: .Fill, gap: 10.0, justify: .Center, style: page }) { mut v =>
+            v.text("title", "$game couldn't be started", v.style(ui.Style { color: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.95)), font: ui.Font.sized(18.0, ui.FACE_BOLD) }))
+            v.text("why", text, v.style(ui.Style { color: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.7)), font: ui.Font.sized(14.0, ui.FACE_REGULAR) }))
+        }
+    }, { mut _text, move _msg: Msg, mut _cmds => })
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } { provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, gamelord_player.host.Libretro, AudioOut, ui.ImageEffectHost, ui.HdrHost, gamelord_player.gamepad.Gamepads } {
+        let args = std.os.args()
+        if args.is_empty() { return gamelord_player.library.run() }
+        if args.len() < 2 {
+            std.sys.Stdio.eprintln("usage: gamelord-player [CORE ROM] [--shader pixel|crt-geom] [--stop-after N] [--skip N] [--states DIR] [--bios DIR] [--show-error] [--show-controls speed|shader|settings|bars] [--show-power on|off MS]")
+            return 2
+        }
+        // Not `--frames`: the Linux window host reads that flag from the process arguments itself.
+        let frame_limit = std.num.parse_u64(option(args, "--stop-after") ?? "0") ?? 0
+        // Frames to emulate before the window opens, to get past boot screens.
+        let skip = std.num.parse_u64(option(args, "--skip") ?? "0") ?? 0
+        let shader_name = option(args, "--shader") ?? "pixel"
+        let .Some(shader) = gamelord_player.shaders.Preset.parse(shader_name) else {
+            std.sys.Stdio.eprintln("error: unknown shader $shader_name")
+            return 2
+        }
+        let title = gamelord_player.states.stem(args[1])
+        let states = option(args, "--states") ?? "${std.sys.Env.var("HOME") ?? "."}/.local/state/gamelord-blood/$title"
+        // Some cores keep saves of their own there. If it can't be made, the first save says so.
+        let _ = try std.sys.Fs.make_dir_all(states)
+        try {
+            gamelord_player.host.start(gamelord_player.host.Launch { core_path: args[0].clone(), rom_path: args[1].clone(), system_dir: option(args, "--bios") ?? ".", save_dir: states.clone() })?
+        } catch {
+            gamelord_player.host.CoreError { message } => {
+                std.sys.Stdio.eprintln("error: $message")
+                if args.contains("--show-error") { show_error(gamelord_player.states.stem(args[1]), message) }
+                return 1
+            }
+        }
+        defer gamelord_player.host.close()
+        let core = gamelord_player.host.name()
+        let frame_ns = (1000000000.0 / gamelord_player.host.fps()).to_u64()
+        let samples: Vec<i16> = Vec.filled(4096, 0)
+
+        let (battery, battery_notice) = gamelord_player.battery.open(states)
+        let battery_due_ns: u64 = 0
+
+        for _ in 0..skip { gamelord_player.host.run() }
+        while gamelord_player.host.take_audio(mut samples) > 0 {}
+
+        let sample_rate = gamelord_player.host.sample_rate()
+        let mixer = gamelord_player.sfx.Mixer { rate: sample_rate.to_f32() }
+        // Silence to play for one emulated frame, whose length isn't a whole number of samples.
+        let quiet_per_frame = sample_rate / gamelord_player.host.fps()
+        let quiet_due: f64 = 0.0
+        let audio_error = AudioOut.open(sample_rate.to_u32(), AUDIO_LATENCY_US)
+        if audio_error != 0 { std.sys.Stdio.eprintln("warning: no sound, ALSA error $audio_error") }
+        defer AudioOut.close()
+        if gamelord_player.gamepad.Gamepads.open() != 0 {
+            std.sys.Stdio.eprintln("warning: gamepads are unavailable")
+        }
+        defer gamelord_player.gamepad.Gamepads.close()
+        let min_delay: u32 = std.u32.MAX
+        let max_delay: u32 = 0
+
+        let runner = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer runner.close()
+        let controls = gamelord_player.overlay.Controls { shader }
+        // Holds the controls open, to look at them without a pointer.
+        if option(args, "--show-controls") is .Some(what) {
+            controls.visible = true
+            controls.bars = 1.0
+            controls.menu_alpha = 1.0
+            controls.hide_at_ns = std.u64.MAX
+            controls.menu = match what { "speed" => .Speed, "shader" => .Shader, "settings" => .Settings, _ => .Closed }
+        }
+        let power = gamelord_player.power.Power { display: gamelord_player.power.Display.from_rom(args[1]) }
+        // Where to start the screen's animation from, to look at one moment of it.
+        let power_phase: gamelord_player.power.Phase = .Starting
+        let power_ms: u64 = 0
+        for i in 2..args.len() {
+            if args[i] == "--show-power" && i + 2 < args.len() {
+                if args[i + 1] == "off" { power_phase = .Stopping }
+                power_ms = std.num.parse_u64(args[i + 2]) ?? 0
+            }
+        }
+        if power_phase == .Starting { controls.sound = .Some(.PowerOn) }
+        let state = State { aspect: gamelord_player.host.aspect().to_f32(), controls, power }
+        // The shader the picture is drawn with, and the HDR peak it was made for.
+        let applied: Option<(gamelord_player.shaders.Preset, f32)> = .None
+        let hdr_peak: f32 = 1.0
+        let fps_from_ns: u64 = 0
+        let fps_frames: u64 = 0
+        let power_applied: gamelord_player.power.Phase = .On
+        let frames: u64 = 0
+        let late: u64 = 0
+        let worst_late_ns: u64 = 0
+        let uploads: u64 = 0
+        let upload_ns: u64 = 0
+        let worst_upload_ns: u64 = 0
+        let started_ns = std.perf.now_ns()
+
+        while runner.next(
+            mut state,
+            { s, mut shell =>
+                shell.window(ui.app.MAIN, "GameLord", WINDOW_HEIGHT * s.aspect, WINDOW_HEIGHT)
+                shell.on_close(Msg.Control { act: .Close })
+                shell.on_change { info => Msg.Window { focused: info.focused } }
+                shell.at("frame", s.next_frame_ns, Msg.Tick)
+            },
+            { _id, s, mut v => draw(s, title, core, mut v) },
+            { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) },
+        ) {
+            let now = runner.now_ns()
+            // The runner's clock reads 0 until the host has been sampled once.
+            if state.next_frame_ns == 0 {
+                state.next_frame_ns = now
+                // Clicks and pointer moves wait for the next emulated frame to be seen, so they
+                // never put a frame of their own on the display and make that one late.
+                runner.pace(ui.app.MAIN, true)
+                state.power.begin(power_phase, now - std.num.min(power_ms * 1000000, now))
+                state.power.tick(now)
+            }
+            if now < state.next_frame_ns { continue }
+            let lateness = now - state.next_frame_ns
+            if lateness > frame_ns / 4 { late += 1 }
+            if lateness > worst_late_ns { worst_late_ns = lateness }
+            // After a long stall, resynchronize instead of fast-forwarding to catch up.
+            state.next_frame_ns = if lateness > frame_ns * 4 { now + frame_ns } else { state.next_frame_ns + frame_ns }
+
+            // Controllers report whether or not the window is in front; only play when it is.
+            let window = runner.window(ui.app.MAIN)
+            let focused = if window is .Some(info) { info.focused } else { false }
+            gamelord_player.gamepad.Gamepads.poll()
+            for port in 0..gamelord_player.gamepad.PORTS {
+                let pad = if focused { gamelord_player.gamepad.Gamepads.state(port) } else { 0 }
+                gamelord_player.host.set_pad(port, if port == 0 { pad | state.pad } else { pad })
+            }
+            // Sampled here because a message for every pointer move would draw, and wait for the
+            // display, between emulated frames.
+            let closing = state.power.phase == .Stopping || state.power.phase == .Off
+            if !closing { state.controls.track_pointer(runner.pointer(ui.app.MAIN), if window is .Some(info) { info.h } else { 0.0 }, now) }
+            state.controls.controllers = gamelord_player.gamepad.Gamepads.count()
+            let cursor: ui.PointerCursor = if state.controls.visible { .Default } else { .Hidden }
+            let _ = runner.with_window(ui.app.MAIN) { mut window => let _ = window.set_cursor(cursor) }
+            let slot = state.controls.slot
+            match state.controls.request {
+                .None => {}
+                .Reset => gamelord_player.host.reset()
+                .Save => state.controls.notify(gamelord_player.states.save(states, slot), now)
+                .Load => state.controls.notify(gamelord_player.states.load(states, slot), now)
+                .Screenshot => state.controls.notify(gamelord_player.states.screenshot(states), now)
+                .Hdr => {}
+            }
+            if now >= battery_due_ns {
+                if battery_due_ns > 0 { battery_notice = battery.store() }
+                if battery_notice != .None { state.controls.notify(battery_notice, now) }
+                battery_due_ns = now + BATTERY_INTERVAL_NS
+            }
+            // The display can change mode, and the window can move to another one, at any time.
+            let _ = runner.with_window(ui.app.MAIN) { mut window =>
+                let peak = if state.controls.hdr { gamelord_player.shaders.hdr_peak(window.hdr_headroom()) } else { 1.0 }
+                if peak != hdr_peak {
+                    hdr_peak = peak
+                    if (peak > 1.0) != state.controls.hdr_active { state.controls.hdr_active = window.set_hdr(peak > 1.0) }
+                }
+            }
+            if state.controls.request == .Hdr {
+                state.controls.notify(if state.controls.hdr_active { .HdrOn } else if state.controls.hdr { .HdrUnavailable } else { .HdrOff }, now)
+            }
+            state.controls.request = .None
+            fps_frames += 1
+            if now - fps_from_ns >= 500000000 {
+                state.controls.fps = (fps_frames.to_f64() * 1000000000.0 / (now - fps_from_ns).to_f64() + 0.5).to_u32()
+                fps_from_ns = now
+                fps_frames = 0
+            }
+            if state.controls.sound is .Some(sound) { mixer.play(sound, state.controls.sfx_gain()) }
+            state.controls.sound = .None
+            frames += 1
+            if (frame_limit > 0 && frames >= frame_limit) || state.power.phase == .Off { runner.request_quit() }
+            if state.power.showing() {
+                let scale = if window is .Some(info) { info.scale } else { 1.0 }
+                let _ = runner.with_window(ui.app.MAIN) { mut window =>
+                    state.power_image = window.replace_image(state.power_image, state.power.inputs(scale), 2, 1)
+                    if power_applied != state.power.phase && state.power.phase != .Off {
+                        power_applied = state.power.phase
+                        if !window.set_image_effect(state.power_image, state.power.source()) {
+                            std.sys.Stdio.eprintln("error: this Blood can't run the power animation")
+                        }
+                    }
+                }
+            }
+            runner.invalidate(ui.app.MAIN)
+            let speed = if state.controls.paused || closing { 0 } else { state.controls.speed }
+            for _ in 0..speed { gamelord_player.host.run() }
+            loop {
+                let drained = gamelord_player.host.take_audio(mut samples)
+                // The game's sound only makes sense at normal speed, as in the Electron app.
+                if speed == 1 {
+                    scale(mut samples, drained, state.controls.gain())
+                    mixer.mix(mut samples, drained)
+                    AudioOut.write(samples.view_of()[0..drained])
+                }
+                if drained < samples.len() { break }
+            }
+            // The output keeps running without the game, so the interface can still be heard.
+            if speed != 1 {
+                quiet_due += quiet_per_frame
+                let count = quiet_due.to_u64() * 2
+                quiet_due -= quiet_due.to_u64().to_f64()
+                for i in 0..count { samples[i] = 0 }
+                mixer.mix(mut samples, count)
+                AudioOut.write(samples.view_of()[0..count])
+            }
+            let delay = AudioOut.delay()
+            if delay < min_delay { min_delay = delay }
+            if delay > max_delay { max_delay = delay }
+            if speed == 0 { continue }
+
+            let picture = gamelord_player.host.frame()
+            if !picture.pixels.is_empty() {
+                // `upload_external` is a stub on Linux in Blood 0.0.26, so replace a regular image.
+                let upload_started = std.perf.now_ns()
+                let _ = runner.with_window(ui.app.MAIN) { mut window =>
+                    state.screen = window.replace_image(state.screen, picture.pixels.view_of(), picture.w.to_u64(), picture.h.to_u64())
+                }
+                let wanted = (state.controls.shader, if state.controls.hdr_active { hdr_peak } else { 1.0 })
+                if !state.screen.is_none() && applied != .Some(wanted) {
+                    applied = .Some(wanted)
+                    let source = wanted.0.source(wanted.1)
+                    let _ = runner.with_window(ui.app.MAIN) { mut window =>
+                        if !window.set_image_effect(state.screen, source) {
+                            std.sys.Stdio.eprintln("error: this Blood can't run the ${state.controls.shader} shader")
+                        }
+                    }
+                }
+                let took = std.perf.now_ns() - upload_started
+                upload_ns += took
+                if took > worst_upload_ns { worst_upload_ns = took }
+                if !state.screen.is_none() { uploads += 1 }
+            }
+        }
+
+        if battery.store() != .None { std.sys.Stdio.eprintln("error: couldn't store the in-game save in $states") }
+        let elapsed_ms = (std.perf.now_ns() - started_ns) / 1000000
+        if frame_limit > 0 && frames < frame_limit { std.sys.Stdio.eprintln("window closed before --stop-after was reached") }
+        let mean_upload_us = upload_ns / std.num.max(uploads, 1) / 1000
+        std.sys.Stdio.eprintln("upload: mean $mean_upload_us us, worst ${worst_upload_ns / 1000} us")
+        std.sys.Stdio.eprintln("audio: ${AudioOut.underruns()} underruns, ${AudioOut.dropped()} frames dropped, queue $min_delay to $max_delay frames")
+        std.sys.Stdio.eprintln("$frames frames ($uploads uploaded) in $elapsed_ms ms; $late late by >25% of a frame; worst ${worst_late_ns / 1000} us")
+        0
+    } }
+}
+
+test "Z is A and X is B, as in the Electron app" {
+    // libretro numbers B 0 and A 8. Capitals arrive while Shift or Caps Lock is on.
+    assert pad_bit(.Char { ch: 122 }) == .Some(8) && pad_bit(.Char { ch: 90 }) == .Some(8)
+    assert pad_bit(.Char { ch: 120 }) == .Some(0) && pad_bit(.Char { ch: 88 }) == .Some(0)
+}
+
+test "keys that are not mapped are left for the toolkit" {
+    assert pad_bit(.Tab) is .None
+    assert pad_bit(.Char { ch: 113 }) is .None
+}
+
+test "the picture fits the window without stretching" {
+    let wide = fit(ui.Size { w: 1000.0, h: 300.0 }, 1.5)
+    assert wide.w == 450.0 && wide.h == 300.0
+    let tall = fit(ui.Size { w: 300.0, h: 1000.0 }, 1.5)
+    assert tall.w == 300.0 && tall.h == 200.0
+}
+
+test "releasing one button keeps the others held" {
+    let state = State {}
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut state, Msg.Pad { bit: 7, down: true }, mut cmds)
+    update(mut state, Msg.Pad { bit: 0, down: true }, mut cmds)
+    update(mut state, Msg.Pad { bit: 7, down: true }, mut cmds)
+    assert state.pad == 129
+    update(mut state, Msg.Pad { bit: 7, down: false }, mut cmds)
+    assert state.pad == 1
+}
+
+test "losing window focus releases every button" {
+    let state = State { pad: 129 }
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut state, Msg.Window { focused: true }, mut cmds)
+    assert state.pad == 129
+    update(mut state, Msg.Window { focused: false }, mut cmds)
+    assert state.pad == 0
+}
+
+test "closing turns the screen off first, puts the controls away and ignores the rest" {
+    let state = State { next_frame_ns: 1000 }
+    state.controls.visible = true
+    state.controls.bars = 1.0
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut state, Msg.Control { act: .Close }, mut cmds)
+    assert state.power.phase == .Stopping && state.controls.bars == 0.0
+    assert state.controls.sound == .Some(.PowerOff)
+    state.controls.sound = .None
+    update(mut state, Msg.Control { act: .TogglePause }, mut cmds)
+    update(mut state, Msg.Control { act: .Close }, mut cmds)
+    assert !state.controls.paused && state.controls.sound is .None && state.power.started_ns == 1000
+}

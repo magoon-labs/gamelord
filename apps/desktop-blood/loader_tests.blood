@@ -1,0 +1,132 @@
+namespace gamelord_player.loader
+
+fn root(name: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let folder = "${std.sys.Env.var("GAMELORD_TEST_ROMS") ?? "."}/loader-$name"
+    std.sys.Fs.make_dir_all(folder)?
+    folder
+}
+
+fn places(root: str) -> Places { Places { cores: "$root/cores", other_cores: "$root/other", games: "$root/games", bios: "$root/bios" } }
+
+/// What the user would be told about `game`, or "ready" and the file to start.
+fn outcome(root: str, system: str, game: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks } {
+    let news: std.sync.Channel<News> = std.sync.Channel.new(0)
+    let sink = news.sink()
+    let answer = scope { try { prepare(places(root), system, game, sink, std.tasks.scope_token())? } catch { Problem { message } => News.Failed { message } } }
+    sink.release()
+    news.release()
+    match answer {
+        .Ready { rom, .. } => "ready $rom"
+        .Failed { message } => message
+        _ => "?"
+    }
+}
+
+fn zipped(files: Vec<(str, str)>) -> Vec<u8> fails { zip.Error } {
+    let archive = zip.Archive.new()
+    for (name, text) in files { archive.put(name, std.bytes.of_str(text), .Deflated)? }
+    archive.to_bytes()
+}
+
+fn install(root: str, directory: str, core: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    gamelord_player.files.replace("$root/$directory/${core}_libretro.so", [1])?
+}
+
+test "a game that can't be prepared says why" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = root("problems")?
+        install(root, "cores", "fceumm")?
+        std.sys.Fs.write("$root/damaged.zip", std.bytes.of_str("PK, or so it says"))?
+        std.sys.Fs.write("$root/other.zip", zipped([("readme.txt", "hello")])?)?
+        std.sys.Fs.write("$root/a.z64", [1])?
+        assert outcome(root, "nes", "/nowhere/Gone (USA).nes").starts_with("Gone (USA) isn't there any more")
+        assert outcome(root, "nes", "$root/damaged.zip").contains("The zip is damaged")
+        assert outcome(root, "nes", "$root/other.zip") == "There's no NES game in other.zip."
+        assert outcome(root, "n64", "$root/a.z64").starts_with("N64 games can't be played here yet")
+        std.sys.Fs.write("$root/a.chd", [1])?
+        assert outcome(root, "saturn", "$root/a.chd") == "Saturn games need the console's BIOS, mpr-17933.bin and sega_101.bin. Put them in $root/bios and try again."
+        assert outcome(root, "zx", "$root/a.z64").contains("a system GameLord doesn't know")
+        // Nothing half-done is left to be taken for a game later.
+        assert std.sys.Fs.list("$root/games")?.is_empty()
+    }
+}
+
+test "a download that fails says so and leaves no file" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = root("download")?
+        let problem = scope { try { fetch("https://127.0.0.1:1/core.zip", "$root/core.zip", "the NES core", std.tasks.scope_token()) { _ => }?; "" } catch { Problem { message } => message } }
+        assert problem.starts_with("Couldn't download the NES core. Check your internet connection")
+        assert !std.sys.Fs.exists("$root/core.zip")?
+    }
+}
+
+test "the preferred core wins, wherever it is" {
+    provide { std.sys.Host } {
+        let root = root("cores")?
+        let .Some(nes) = gamelord_player.systems.find("nes") else { return }
+        assert find_core(places(root), nes) is .None
+        install(root, "cores", "nestopia")?
+        assert find_core(places(root), nes) == .Some("$root/cores/nestopia_libretro.so")
+        install(root, "other", "fceumm")?
+        assert find_core(places(root), nes) == .Some("$root/other/fceumm_libretro.so")
+    }
+}
+
+test "a zipped game is unpacked once, and arcade games stay zipped" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = root("unpack")?
+        install(root, "cores", "gambatte")?
+        install(root, "cores", "mame")?
+        let game = "$root/Tetris (World).zip"
+        std.sys.Fs.write(game, zipped([("notes.txt", "x"), ("../sneaky/Tetris.gb", "blocks")])?)?
+        let unpacked = "$root/games/gb Tetris (World)/Tetris.gb"
+        assert outcome(root, "gb", game) == "ready $unpacked"
+        assert std.sys.Fs.read_text(unpacked)? == "blocks" && !std.sys.Fs.exists("$root/games/sneaky")?
+        // A second time doesn't touch it.
+        std.sys.Fs.write(unpacked, std.bytes.of_str("kept"))?
+        assert outcome(root, "gb", game) == "ready $unpacked" && std.sys.Fs.read_text(unpacked)? == "kept"
+        assert outcome(root, "arcade", game) == "ready $game"
+    }
+}
+
+test "only the last games unpacked are kept" {
+    provide { std.sys.Host } {
+        let root = root("room")?
+        for i in 0..KEPT + 3 { std.sys.Fs.make_dir_all("$root/game $i")? }
+        make_room(root)?
+        assert std.sys.Fs.list(root)?.len() == KEPT - 1
+    }
+}
+
+test "jobs are done side by side, and stop when the list closes" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = root("work")?
+        install(root, "cores", "fceumm")?
+        std.sys.Fs.make_dir_all("$root/NES")?
+        std.sys.Fs.write("$root/NES/a.nes", [1])?
+        let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0)
+        let news: std.sync.Channel<News> = std.sync.Channel.new(0)
+        let seen: Vec<str> = Vec.new()
+        scope {
+            let one = fork { jobs.with_receiver { r => let sink = news.sink(); work(places(root), r, sink); sink.release() } }
+            let two = fork { jobs.with_receiver { r => let sink = news.sink(); work(places(root), r, sink); sink.release() } }
+            let _ = jobs.send(Job.Scan { root: root.clone() })
+            let _ = jobs.send(Job.Prepare { system: "nes", game: "$root/NES/a.nes" })
+            while seen.len() < 2 {
+                match news.recv_timeout(5000000000) {
+                    .Ok(.ScanDone { .. }) => seen.push("scanned")
+                    .Ok(.Ready { .. }) => seen.push("ready")
+                    .Ok(_) => {}
+                    .Err(_) => break
+                }
+            }
+            jobs.close()
+            let _ = std.tasks.Task.join(move one)
+            let _ = std.tasks.Task.join(move two)
+        }
+        seen.sort()
+        assert seen == ["ready", "scanned"]
+        jobs.release()
+        news.release()
+    }
+}

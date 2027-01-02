@@ -1,0 +1,67 @@
+/// Gamepad input checked with SDL virtual controllers.
+namespace gamelord_player.gamepad_tests
+
+/// The controllers in `gamepad_virtual.c`.
+extern service VirtualPads {
+    fn attach() -> u32 = "gl_pad_virtual_attach"
+    fn port(instance: u32) -> i32 = "gl_pad_virtual_port"
+    fn button(instance: u32, button: i32, down: u32) = "gl_pad_virtual_button"
+    fn axis(instance: u32, axis: i32, value: i32) = "gl_pad_virtual_axis"
+    fn detach(instance: u32) = "gl_pad_virtual_detach"
+}
+
+/// What `instance` holds down after a poll.
+fn held(instance: u32) -> u32 needs { gamelord_player.gamepad.Gamepads, VirtualPads } {
+    gamelord_player.gamepad.Gamepads.poll()
+    gamelord_player.gamepad.Gamepads.state(VirtualPads.port(instance).to_u32())
+}
+
+// One test, because SDL's controller state is shared by the whole process.
+test "controllers plug in, map by position, and give up their port when unplugged" {
+    provide { gamelord_player.gamepad.Gamepads, VirtualPads } {
+        assert gamelord_player.gamepad.Gamepads.state(gamelord_player.gamepad.PORTS) == 0
+        assert gamelord_player.gamepad.Gamepads.open() == 0
+        let first = VirtualPads.attach()
+        let second = VirtualPads.attach()
+        assert first != 0 && second != 0
+        assert held(first) == 0 && held(second) == 0
+        assert VirtualPads.port(first) != VirtualPads.port(second)
+
+        // Face buttons south, east, west, north are libretro B, A, Y, X.
+        let faces: [(i32, u32); 4] = [(0, 0), (1, 8), (2, 1), (3, 9)]
+        for i in 0..4u64 {
+            let (button, id) = faces[i]
+            VirtualPads.button(first, button, 1)
+            assert held(first) == 1u32 << id
+            assert held(second) == 0
+            VirtualPads.button(first, button, 0)
+        }
+        assert held(first) == 0
+
+        // The left stick steers like the D-pad, but only past half way; diagonals hold both.
+        VirtualPads.axis(first, 0, 12000)
+        assert held(first) == 0
+        VirtualPads.axis(first, 0, 32767)
+        VirtualPads.axis(first, 1, -32768)
+        assert held(first) == (1u32 << 7 | 1u32 << 4)
+
+        VirtualPads.axis(first, 0, 0)
+        VirtualPads.axis(first, 1, 0)
+
+        // Triggers are axes, and count as L2 and R2.
+        VirtualPads.axis(first, 4, 32767)
+        VirtualPads.axis(first, 5, 32767)
+        assert held(first) == (1u32 << 12 | 1u32 << 13)
+
+        // Unplugging frees the port for the next controller and leaves the other alone.
+        let port = VirtualPads.port(first)
+        let other = VirtualPads.port(second)
+        VirtualPads.detach(first)
+        gamelord_player.gamepad.Gamepads.poll()
+        assert gamelord_player.gamepad.Gamepads.state(port.to_u32()) == 0
+        let third = VirtualPads.attach()
+        assert held(third) == 0
+        assert VirtualPads.port(third) == port && VirtualPads.port(second) == other
+        gamelord_player.gamepad.Gamepads.close()
+    }
+}

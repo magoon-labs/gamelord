@@ -1,0 +1,661 @@
+/// The library window: the games in the user's folders and in the Electron app's library, which is
+/// read and never written. A game starts in a player window of its own.
+namespace gamelord_player.library
+
+pub enum Msg {
+    /// Show one system's games, or every game for "".
+    Show { system: str }
+    Search { text: str }
+    Play { game: u64 }
+    AddFolder
+    RemoveFolder { folder: str }
+    /// Move the grid by `by` points. A wheel's steps are smoothed, a touchpad's already are.
+    Scroll { by: f32, smooth: bool }
+    /// Move the grid to a part of its whole length, from 0 to 1.
+    ScrollTo { part: f32 }
+    Find
+    /// Time to look at what the loader has done.
+    Tick
+}
+
+/// How far getting a cover is.
+pub enum Cover {
+    Asked
+    /// There isn't one to show.
+    Nothing
+    /// The server couldn't be reached. Asked for again later.
+    Later
+    Shown { image: ui.ImageId, w: f32, h: f32 }
+}
+
+pub struct State {
+    systems: Vec<gamelord_player.systems.System> = gamelord_player.systems.all()
+    shelves: gamelord_player.shelves.Shelves = gamelord_player.shelves.Shelves {}
+    catalog: gamelord_player.catalog.Catalog = gamelord_player.catalog.Catalog {}
+    /// Every cover asked for, by its name in the catalog.
+    covers: Map<str, Cover> = Map.new()
+    /// Those that are uploaded, oldest first.
+    uploaded: Vec<str> = Vec.new()
+    /// How many covers are being fetched.
+    fetching: u64 = 0
+    /// The cover server's lists by system, and the systems whose list was asked for.
+    listings: Map<str, gamelord_player.covers.Listing> = Map.new()
+    listed: Set<str> = Set.new()
+    /// When to try the cover server again, if it couldn't be reached. 0 if it could.
+    retry_ns: u64 = 0
+    /// Display pixels to a point.
+    scale: f32 = 1.0
+    cover_jobs: Vec<gamelord_player.covers.Job> = Vec.new()
+    system: str = ""
+    search: str = ""
+    /// How far down the grid is, in points.
+    offset: f32 = 0.0
+    smooth: bool = false
+    /// Changes when the grid shows something else, so that it doesn't glide there from where it was.
+    page: u64 = 0
+    window: ui.Size = ui.Size { w: 1280.0, h: 800.0 }
+    /// Something the user needs to know, such as why a game didn't start.
+    problem: str = ""
+    /// What's being fetched for the game the user started, if any.
+    doing: str = ""
+    /// The folders to look through, the one being looked through first.
+    scans: Vec<str> = Vec.new()
+    picking: bool = false
+    /// Folders that couldn't be read the last time.
+    away: Vec<str> = Vec.new()
+    /// Work for the loader, which the main loop passes on.
+    jobs: Vec<gamelord_player.loader.Job> = Vec.new()
+    /// The folders changed, so the file that remembers them has to.
+    unsaved: bool = false
+}
+
+const SIDEBAR: f32 = 216.0
+const HEAD: f32 = 64.0
+const SIDE: f32 = 16.0
+const GAP: f32 = 12.0
+const CARD: f32 = 184.0
+const CAPTION: f32 = 76.0
+/// How much further a wheel's step goes than Blood makes it, which is less than half a card.
+const WHEEL: f32 = 2.5
+/// How many covers are fetched at once, each by a worker of its own. Few, so that a fast scroll
+/// doesn't leave a long queue of covers nobody is looking at.
+const FETCHERS: u64 = 6
+/// How many uploaded covers to keep, besides the ones on screen.
+const KEPT: u64 = 300
+/// How long to leave the cover server alone when it can't be reached.
+const RETRY_NS: u64 = 30000000000
+
+/// How the grid lies in the window.
+@derive(Copy)
+struct Grid { columns: u64, card: f32, art: f32, row: f32, rows: u64, height: f32 }
+
+fn grid(window: ui.Size, games: u64) -> Grid {
+    let width = window.w - SIDEBAR - 2.0 * SIDE
+    let columns = std.num.max(((width + GAP) / (CARD + GAP)).to_u64(), 1)
+    let card = (width - GAP * (columns - 1).to_f32()) / columns.to_f32()
+    // Whole points, so that letters aren't cut between two rows of pixels.
+    let art = (card * 0.75).floor()
+    Grid { columns, card, art, row: art + CAPTION + GAP, rows: (games + columns - 1) / columns, height: std.num.max(window.h - HEAD, 1.0) }
+}
+
+/// How far down the grid can go.
+fn Grid.most(g: Grid) -> f32 { std.num.max(g.rows.to_f32() * g.row + SIDE - g.height, 0.0) }
+
+/// The rows on screen when the grid is `offset` points down.
+fn Grid.shown(g: Grid, offset: f32) -> (u64, u64) {
+    let first = (offset / g.row).to_u64()
+    (std.num.min(first, g.rows), std.num.min(((offset + g.height) / g.row).to_u64() + 1, g.rows))
+}
+
+fn State.grid(s: State) -> Grid { grid(s.window, s.catalog.visible.len()) }
+
+/// The short name of a system, or `other` for none.
+fn State.name_of(s: State, id: str, other: str) -> str {
+    for system in s.systems { if system.id == id { return system.name.clone() } }
+    other.clone()
+}
+
+fn State.move_to(mut s: State, offset: f32) { s.offset = std.num.clamp(offset, 0.0, s.grid().most()) }
+
+/// Works out the games to show again, after the search, the system or the games changed.
+fn State.refresh(mut s: State) {
+    s.catalog.narrow(s.system, s.search)
+    s.move_to(s.offset)
+}
+
+fn ink(alpha: f32) -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, alpha) }
+
+fn shade(r: u8, g: u8, b: u8) -> ui.Color { ui.Color.srgb(r, g, b, 1.0) }
+
+const SIDE_BG: ui.Color = ui.Color.srgb(15u8, 17u8, 25u8, 1.0)
+const RAISED: ui.Color = ui.Color.srgb(24u8, 27u8, 38u8, 1.0)
+const HOVER: ui.Color = ui.Color.srgb(26u8, 30u8, 42u8, 1.0)
+const CHOSEN: ui.Color = ui.Color.srgb(42u8, 47u8, 64u8, 1.0)
+
+/// The color of a system's cards without a cover.
+fn tint(system: str) -> ui.Color {
+    match system {
+        "nes" => shade(92u8, 32u8, 38u8)
+        "snes" => shade(66u8, 52u8, 104u8)
+        "genesis" => shade(28u8, 52u8, 92u8)
+        "gb" => shade(60u8, 74u8, 36u8)
+        "gbc" => shade(20u8, 84u8, 84u8)
+        "gba" => shade(56u8, 44u8, 122u8)
+        "n64" => shade(24u8, 82u8, 48u8)
+        "psx" => shade(66u8, 70u8, 82u8)
+        "psp" => shade(36u8, 46u8, 66u8)
+        "nds" => shade(96u8, 50u8, 66u8)
+        "saturn" => shade(34u8, 62u8, 108u8)
+        "gamecube" => shade(74u8, 42u8, 100u8)
+        _ => shade(98u8, 64u8, 24u8)
+    }
+}
+
+fn words(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, alpha: f32) {
+    v.text(key, text, v.style(ui.Style { color: .Some(ink(alpha)), font: ui.Font.sized(size, face) }))
+}
+
+/// A row of the sidebar: a name, and a number or nothing.
+fn entry(mut v: ui.View<Msg>, key: str, name: str, number: str, chosen: bool, move msg: Msg) {
+    let style = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 7.0), radius: 6.0,
+        bg: if chosen { .Some(CHOSEN) } else { .None }, hover_bg: .Some(if chosen { CHOSEN } else { HOVER }),
+    })
+    v.row(key, ui.Box { style, align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.on_click(move msg)
+        words(mut v, "name", name, 14.0, ui.FACE_MEDIUM, if chosen { 1.0 } else { 0.8 })
+        if number != "" { words(mut v, "number", number, 12.0, ui.FACE_REGULAR, 0.45) }
+    }
+}
+
+fn sidebar(s: State, mut v: ui.View<Msg>) {
+    let style = v.style(ui.Style { bg: .Some(SIDE_BG), pad: ui.Insets.xy(10.0, 14.0) })
+    v.col("sidebar", ui.Box { w: .Fixed { pt: SIDEBAR }, h: .Fill, gap: 2.0, style }) { mut v =>
+        v.col("head", ui.Box { h: .Fixed { pt: HEAD - 24.0 }, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => words(mut v, "title", "Library", 22.0, ui.FACE_BOLD, 1.0) }
+        v.scroll("systems", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+            entry(mut v, "all", "All games", gamelord_player.catalog.grouped(s.catalog.games.len()), s.system == "", Msg.Show { system: "" })
+            for system in s.systems {
+                let count = s.catalog.count(system.id)
+                if count > 0 { entry(mut v, system.id, system.name, gamelord_player.catalog.grouped(count), s.system == system.id, Msg.Show { system: system.id.clone() }) }
+            }
+        }
+        v.col("folders", ui.Box { gap: 2.0 }) { mut v =>
+            for root in s.shelves.roots { folder(mut v, root, s.away.contains(root)) }
+            entry(mut v, "add", "+ Add folder", "", false, Msg.AddFolder)
+            if !s.scans.is_empty() {
+                let style = v.style(ui.Style { color: .Some(ink(0.45)), font: ui.Font.sized(12.0, ui.FACE_REGULAR), pad: ui.Insets.xy(10.0, 4.0), fade_enter: true })
+                v.text("scanning", "Looking for new games…", style)
+            }
+            if s.retry_ns != 0 {
+                let style = v.style(ui.Style { color: .Some(ink(0.45)), font: ui.Font.sized(12.0, ui.FACE_REGULAR), pad: ui.Insets.xy(10.0, 4.0), fade_enter: true })
+                v.text("offline", "Can't reach the cover server. Trying again soon.", style)
+            }
+        }
+    }
+}
+
+fn folder(mut v: ui.View<Msg>, path: str, away: bool) {
+    v.row(path, ui.Box { align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(10.0, 4.0) }) { mut v =>
+        v.col("where", ui.Box {}) { mut v =>
+            words(mut v, "name", gamelord_player.states.file_name(path), 13.0, ui.FACE_MEDIUM, if away { 0.4 } else { 0.7 })
+            if away { words(mut v, "away", "Not connected", 11.0, ui.FACE_REGULAR, 0.45) }
+        }
+        let cross = v.style(ui.Style { color: .Some(ink(0.4)), bg: .Some(ink(0.0)), hover_bg: .Some(CHOSEN), radius: 4.0, pad: ui.Insets.xy(6.0, 2.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+        v.button_styled("remove", "×", cross, Msg.RemoveFolder { folder: path.clone() })
+    }
+}
+
+fn card(s: State, mut v: ui.View<Msg>, game: gamelord_player.catalog.Game, index: u64, g: Grid) {
+    let height = g.art
+    let frame = v.style(ui.Style { bg: .Some(RAISED), hover_bg: .Some(CHOSEN), radius: 8.0, clip_children: true })
+    v.col("card-$index", ui.Box { w: .Fixed { pt: g.card }, h: .Fixed { pt: g.row - GAP }, style: frame }) { mut v =>
+        v.on_click(Msg.Play { game: index })
+        let (cover, size) = match s.cover_of(game) {
+            // The whole cover, as large as fits.
+            .Some(.Shown { image, w, h }) => { let fit = std.num.min(g.card / w, height / h); (image, ui.Size { w: w * fit, h: h * fit }) }
+            _ => (ui.ImageId.none(), ui.Size { w: 0.0, h: 0.0 })
+        }
+        let backing = v.style(ui.Style { bg: .Some(if cover.is_none() { tint(game.system) } else { ink(0.0) }) })
+        v.col("art", ui.Box { w: .Fixed { pt: g.card }, h: .Fixed { pt: height }, align: .Center, justify: .Center, style: backing }) { mut v =>
+            if cover.is_none() {
+                words(mut v, "system", s.name_of(game.system, ""), 26.0, ui.FACE_BOLD, 0.22)
+            } else {
+                let fade = v.style(ui.Style { fade_enter: true })
+                v.image_styled("cover", size, cover, fade)
+            }
+        }
+        // At most two lines of title and two of notes, with room under the letters that hang down.
+        let cut = v.style(ui.Style { clip_children: true, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 2.0 } })
+        v.col("caption", ui.Box { h: .Fixed { pt: CAPTION }, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
+            v.col("name", ui.Box { max_h: 32.0, style: cut }) { mut v => words(mut v, "title", game.title, 13.0, ui.FACE_MEDIUM, 0.92) }
+            if game.notes != "" {
+                v.col("rest", ui.Box { h: .Fill, max_h: 28.0, style: cut }) { mut v => words(mut v, "notes", game.notes, 11.0, ui.FACE_REGULAR, 0.45) }
+            }
+        }
+    }
+}
+
+/// A bar at the right edge that shows and sets how far down the grid is.
+fn scrollbar(mut v: ui.View<Msg>, g: Grid, offset: f32) {
+    let most = g.most()
+    if most <= 0.0 { return }
+    let thumb = std.num.max(g.height * g.height / (most + g.height), 32.0)
+    let travel = g.height - thumb
+    v.row("scrollbar", ui.Box { h: .Fill, justify: .End }) { mut v =>
+        v.col("track", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fill }) { mut v =>
+            v.on_drag { event =>
+                match event.kind {
+                    .Start | .Move => .Some(Msg.ScrollTo { part: (event.y - event.rect.y - thumb / 2.0) / travel })
+                    _ => .None
+                }
+            }
+            v.spacer("above", .Fixed(1.0), .Fixed(travel * offset / most))
+            let style = v.style(ui.Style { bg: .Some(shade(58u8, 63u8, 80u8)), hover_bg: .Some(shade(92u8, 98u8, 120u8)), radius: 4.0 })
+            v.rect("thumb", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: thumb }, style })
+        }
+    }
+}
+
+fn games(s: State, mut v: ui.View<Msg>) {
+    let g = grid(ui.Size { w: v.width(), h: v.height() }, s.catalog.visible.len())
+    let target = std.num.min(s.offset, g.most())
+    // Always asked for, so that it knows where the grid is when it's first needed.
+    let glide = v.spring("offset-${s.page}", target, motion.SWIFT)
+    let offset = if s.smooth { glide } else { target }
+    let (first, end) = g.shown(offset)
+    v.stack("games", ui.Box { h: .Fill }) { mut v =>
+        if g.rows == 0 {
+            v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+                let (title, hint) = if !s.catalog.games.is_empty() { ("No games match", "Try fewer words, or another system.") }
+                    else if !s.scans.is_empty() { ("Looking for games…", "They appear here as they're found.") }
+                    else { ("No games yet", "Add a folder of games to start.") }
+                words(mut v, "title", title, 18.0, ui.FACE_MEDIUM, 0.8)
+                words(mut v, "hint", hint, 14.0, ui.FACE_REGULAR, 0.5)
+            }
+        } else {
+            let at = ui.ListAt { first, end, anchor: first, top: first.to_f32() * g.row - offset, sticky: .None, count: g.rows }
+            v.list("rows", ui.Box { h: .Fill }, at) { mut v =>
+                for r in first..end {
+                    v.row_ix(r, ui.Box { h: .Fixed { pt: g.row }, gap: GAP, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
+                        for i in r * g.columns..std.num.min((r + 1) * g.columns, s.catalog.visible.len()) {
+                            let game = s.catalog.visible[i]
+                            card(s, mut v, s.catalog.games[game], game, g)
+                        }
+                    }
+                }
+            }
+            scrollbar(mut v, g, offset)
+        }
+    }
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move event =>
+        match event.kind {
+            .Wheel { dy, precise, .. } => .Send(if precise { Msg.Scroll { by: dy, smooth: false } } else { Msg.Scroll { by: dy * WHEEL, smooth: true } })
+            _ => .Pass
+        }
+    }
+}
+
+/// What's happening or went wrong, over the bottom of the grid.
+fn notice(s: State, mut v: ui.View<Msg>) {
+    let text = if s.problem != "" { s.problem } else { s.doing }
+    if text == "" { return }
+    let above = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("notice", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(SIDE, 20.0), style: above }) { mut v =>
+        let style = v.style(ui.Style { bg: .Some(if s.problem != "" { shade(92u8, 34u8, 34u8) } else { CHOSEN }), radius: 8.0, pad: ui.Insets.xy(16.0, 11.0), fade_enter: true, fade_exit: true })
+        v.col("bubble", ui.Box { w: .Hug, max_w: 720.0, style }) { mut v => words(mut v, "text", text, 14.0, ui.FACE_MEDIUM, 0.95) }
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let page = v.style(ui.Style { bg: .Some(shade(10u8, 12u8, 18u8)) })
+    v.row("library", ui.Box { h: .Fill, style: page }) { mut v =>
+        sidebar(s, mut v)
+        v.stack("main", ui.Box { h: .Fill }) { mut v =>
+            v.col("content", ui.Box { h: .Fill }) { mut v =>
+                v.row("head", ui.Box { h: .Fixed { pt: HEAD }, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
+                    words(mut v, "title", "${s.name_of(s.system, "All games")} · ${gamelord_player.catalog.grouped(s.catalog.visible.len())}", 16.0, ui.FACE_MEDIUM, 0.9)
+                    let box = v.style(ui.Style { bg: .Some(RAISED), color: .Some(ink(0.95)), radius: 6.0, pad: ui.Insets.xy(10.0, 6.0) })
+                    v.field("search", "Search games", s.search, ui.FieldSpec { w: .Fixed { pt: 280.0 }, style: box }) { move text => Msg.Search { text } }
+                }
+                games(s, mut v)
+            }
+            notice(s, mut v)
+        }
+    }
+    let page_height = s.grid().height * 0.9
+    v.key(.PageDown, ui.Mods {}, Msg.Scroll { by: page_height, smooth: true })
+    v.key(.PageUp, ui.Mods {}, Msg.Scroll { by: 0.0 - page_height, smooth: true })
+    v.key(.Home, ui.Mods {}, Msg.ScrollTo { part: 0.0 })
+    v.key(.End, ui.Mods {}, Msg.ScrollTo { part: 1.0 })
+    v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, Msg.Find)
+}
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Show { system } => {
+            s.system = system
+            s.turn_page()
+        }
+        .Search { text } => {
+            s.search = text
+            s.turn_page()
+        }
+        .Scroll { by, smooth } => {
+            s.smooth = smooth
+            s.move_to(s.offset + by)
+        }
+        .ScrollTo { part } => {
+            s.smooth = false
+            s.move_to(part * s.grid().most())
+        }
+        .Find => cmds.focus(ui.key("library").child("main").child("content").child("head").child("search"))
+        .Play { game } => {
+            // One at a time: what's being fetched says so at the bottom of the window.
+            if s.doing != "" { return }
+            let chosen = s.catalog.games[game].clone()
+            s.problem = ""
+            s.doing = "Opening ${chosen.title}…"
+            s.jobs.push(.Prepare { system: chosen.system, game: chosen.path })
+        }
+        .AddFolder => {
+            if s.picking { return }
+            s.problem = ""
+            s.picking = true
+            s.jobs.push(.PickFolder)
+        }
+        .RemoveFolder { folder } => {
+            s.shelves.remove(folder)
+            s.unsaved = true
+        }
+        .Tick => {}
+    }
+}
+
+fn State.turn_page(mut s: State) {
+    s.page += 1
+    s.smooth = false
+    s.offset = 0.0
+    s.catalog.narrow(s.system, s.search)
+}
+
+/// Starts a prepared game in a player of its own, which outlives this window. Returns what went
+/// wrong, if anything did.
+fn play(core: str, rom: str, states: str, bios: str) -> str needs { std.sys.Process } {
+    let name = gamelord_player.states.stem(rom)
+    let command = std.sys.command("/proc/self/exe")
+    for argument in [core.clone(), rom.clone(), "--states", states.clone(), "--bios", bios.clone(), "--show-error"] { std.sys.arg(mut command, argument) }
+    try {
+        let child = std.sys.spawn_io(command, std.sys.SpawnOptions { detached: true, stdout: .Inherit, stderr: .Inherit, ..std.sys.SpawnOptions.piped() })?
+        match std.sys.IoChild.detach(move child) {
+            .Ok { .. } => ""
+            .Err { error: std.sys.IoDetachError { child, .. } } => {
+                child.abort()
+                "$name couldn't be started."
+            }
+        }
+    } catch {
+        std.sys.IoError { .. } => "$name couldn't be started."
+    }
+}
+
+/// The Electron app's games, and what went wrong reading them, if anything did.
+fn read_known(path: str) -> (Vec<gamelord_player.catalog.Known>, str) needs { std.sys.Fs } {
+    try {
+        if !std.sys.Fs.exists(path)? { return (Vec.new(), "") }
+        (gamelord_player.catalog.parse(std.sys.Fs.read_text(path)?)?, "")
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => (Vec.new(), "The GameLord app's library couldn't be read: $path")
+    }
+}
+
+/// The folders the library reads and writes.
+struct Paths { electron: str, data: str, cache: str, states: str }
+
+fn paths() -> Paths needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "."
+    Paths {
+        electron: "${std.sys.Env.var("XDG_CONFIG_HOME") ?? "$home/.config"}/GameLord",
+        data: "${std.sys.Env.var("XDG_DATA_HOME") ?? "$home/.local/share"}/gamelord-blood",
+        cache: "${std.sys.Env.var("XDG_CACHE_HOME") ?? "$home/.cache"}/gamelord-blood",
+        states: "$home/.local/state/gamelord-blood",
+    }
+}
+
+fn State.cover_of(s: State, game: gamelord_player.catalog.Game) -> Option<Cover> {
+    match game.cover { .Some(id) => s.covers.lookup(id), .None => .None }
+}
+
+/// The games on screen, as places in the catalog.
+fn State.on_screen(s: State) -> Vec<u64> {
+    let g = s.grid()
+    let (first, end) = g.shown(s.offset)
+    [s.catalog.visible[i] for i in first * g.columns..std.num.min(end * g.columns, s.catalog.visible.len())]
+}
+
+/// Asks for what the cards on screen still need to show their covers.
+fn State.want_covers(mut s: State, now: u64) {
+    if s.retry_ns != 0 && now >= s.retry_ns {
+        s.retry_ns = 0
+        for id in s.covers.keys() { if s.covers.lookup(id) is .Some(.Later) { s.covers.remove(id) } }
+        s.listed = Set.new()
+        for system in s.listings.keys() { s.listed.insert(system.clone()) }
+    }
+    let online = s.retry_ns == 0
+    let g = s.grid()
+    for i in s.on_screen() {
+        let system = s.catalog.games[i].system.clone()
+        if s.catalog.games[i].cover is .None && !s.catalog.games[i].searched {
+            if s.listings.get_view(system) is .Some(listing) {
+                let found = listing.pick(s.catalog.games[i].title, s.catalog.games[i].notes)
+                s.catalog.games[i].cover = found
+                s.catalog.games[i].searched = true
+            } else if s.listed.insert(system.clone()) { s.cover_jobs.push(.List { system, online }) }
+        }
+        let .Some(id) = s.catalog.games[i].cover else { continue }
+        if s.fetching >= FETCHERS || s.covers.contains(id) { continue }
+        s.covers.insert(id.clone(), .Asked)
+        s.fetching += 1
+        s.cover_jobs.push(.Cover { id: id.clone(), w: (g.card * s.scale).round().to_u32(), h: (g.art * s.scale).round().to_u32(), online })
+    }
+}
+
+/// Takes in news about covers. Returns a picture to upload, if that's what it is.
+fn State.hear_cover(mut s: State, move item: gamelord_player.covers.News, now: u64) -> Option<(str, image.Image)> {
+    match move item {
+        .Listed { system, listing } => {
+            s.listings.insert(system, listing)
+            .None
+        }
+        .Cover { id, picture } => {
+            s.fetching -= 1
+            .Some((id, picture))
+        }
+        .Nothing { id } => {
+            s.fetching -= 1
+            s.covers.insert(id, .Nothing)
+            .None
+        }
+        .Unreachable { id } => {
+            if s.retry_ns == 0 { s.retry_ns = now + RETRY_NS }
+            // Either a cover's "FOLDER/NAME" or a system, whose list is asked for again after a while.
+            if id.contains("/") {
+                s.fetching -= 1
+                s.covers.insert(id, .Later)
+            }
+            .None
+        }
+    }
+}
+
+/// The uploaded covers there's no more room for, which are forgotten: the oldest that aren't on screen.
+fn State.drop_covers(mut s: State) -> Vec<ui.ImageId> {
+    let dropped: Vec<ui.ImageId> = Vec.new()
+    if s.uploaded.len() <= KEPT { return dropped }
+    let needed: Set<str> = Set.new()
+    for i in s.on_screen() { if s.catalog.games[i].cover is .Some(id) { needed.insert(id.clone()) } }
+    let kept: Vec<str> = Vec.new()
+    for at in 0..s.uploaded.len() {
+        let id = s.uploaded[at].clone()
+        if dropped.len() + KEPT < s.uploaded.len() && !needed.contains(id) {
+            if s.covers.lookup(id) is .Some(.Shown { image, .. }) { dropped.push(image) }
+            s.covers.remove(id)
+        } else { kept.push(id) }
+    }
+    s.uploaded = kept
+    dropped
+}
+
+/// Takes in what the loader says. Returns whether the games changed.
+fn State.hear(mut s: State, mut progress: gamelord_player.shelves.Progress, move item: gamelord_player.loader.News, paths: Paths) -> bool needs { std.sys.Process } {
+    match move item {
+        // A folder the user removed meanwhile is of no interest any more.
+        .Scanned { root, found } => if s.shelves.roots.contains(root) { s.shelves.take(mut progress, move found) } else { false }
+        .ScanDone { root } => {
+            let away = progress.unreadable.contains(root)
+            s.away = [other.clone() for other in s.away if other != root]
+            if away { s.away.push(root.clone()) }
+            s.scans = [other.clone() for other in s.scans if other != root]
+            s.unsaved = true
+            s.shelves.finish(progress)
+        }
+        .Picked { folder } => {
+            s.picking = false
+            if folder == "" { return false }
+            if s.shelves.add(folder) {
+                s.unsaved = true
+                s.scans.push(folder)
+            } else { s.problem = "$folder is already in your library." }
+            false
+        }
+        .PickFailed { message } => {
+            s.picking = false
+            s.problem = message
+            false
+        }
+        .Progress { message } => {
+            s.doing = message
+            false
+        }
+        .Ready { core, rom, system, game } => {
+            s.doing = ""
+            s.problem = play(core, rom, "${paths.states}/$system/${gamelord_player.states.stem(game)}", "${paths.data}/bios")
+            false
+        }
+        .Failed { message } => {
+            s.doing = ""
+            s.problem = message
+            false
+        }
+    }
+}
+
+/// Opens the library window and runs until it closes.
+pub fn run() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost } {
+    let paths = paths()
+    let file = "${paths.data}/library.json"
+    let (known, problem) = read_known("${paths.electron}/library.json")
+    let state = State { problem }
+    match gamelord_player.shelves.load(file) {
+        .Some(shelves) => state.shelves = shelves
+        .None => state.problem = "The list of your folders is damaged, so add them again. The old one is kept as $file.damaged"
+    }
+    state.scans = state.shelves.roots.clone()
+    let places = gamelord_player.loader.Places { cores: "${paths.data}/cores", other_cores: "${paths.electron}/cores", games: "${paths.cache}/games", bios: "${paths.data}/bios" }
+    let jobs: std.sync.Channel<gamelord_player.loader.Job> = std.sync.Channel.new(0)
+    let news: std.sync.Channel<gamelord_player.loader.News> = std.sync.Channel.new(0)
+    let cover_jobs: std.sync.Channel<gamelord_player.covers.Job> = std.sync.Channel.new(0)
+    let cover_news: std.sync.Channel<gamelord_player.covers.News> = std.sync.Channel.new(0)
+    scope {
+        // A scan, a folder dialog and a game can be under way at once.
+        let first = fork { jobs.with_receiver { r => let sink = news.sink(); gamelord_player.loader.work(places, r, sink); sink.release() } }
+        let second = fork { jobs.with_receiver { r => let sink = news.sink(); gamelord_player.loader.work(places, r, sink); sink.release() } }
+        let third = fork { jobs.with_receiver { r => let sink = news.sink(); gamelord_player.loader.work(places, r, sink); sink.release() } }
+        let fetchers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        for _ in 0..FETCHERS {
+            fetchers.push_linear(fork { cover_jobs.with_receiver { r => let sink = cover_news.sink(); gamelord_player.covers.work("${paths.cache}/covers", r, sink); sink.release() } })
+        }
+        show(mut state, known, paths, file, jobs, news, cover_jobs, cover_news)
+        jobs.close()
+        news.close()
+        cover_jobs.close()
+        cover_news.close()
+        std.tasks.scope_token().cancel()
+        let _ = std.tasks.Task.join(move first)
+        let _ = std.tasks.Task.join(move second)
+        let _ = std.tasks.Task.join(move third)
+        for fetcher in move fetchers { let _ = std.tasks.Task.join(move fetcher) }
+    }
+    jobs.release()
+    news.release()
+    cover_jobs.release()
+    cover_news.release()
+    0
+}
+
+fn show(
+    mut state: State, known: Vec<gamelord_player.catalog.Known>, paths: Paths, file: str,
+    jobs: std.sync.Channel<gamelord_player.loader.Job>, news: std.sync.Channel<gamelord_player.loader.News>,
+    cover_jobs: std.sync.Channel<gamelord_player.covers.Job>, cover_news: std.sync.Channel<gamelord_player.covers.News>,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
+    let artwork = "${paths.electron}/artwork"
+    state.catalog = gamelord_player.catalog.gather(state.shelves, known, artwork)
+    state.refresh()
+    let progress = gamelord_player.shelves.Progress { root: "" }
+    let runner = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer runner.close()
+    while runner.next(
+        mut state,
+        { s, mut shell =>
+            shell.window(ui.app.MAIN, "GameLord", 1280.0, 800.0)
+            // Keeps turns coming while there's something to wait for.
+            if s.fetching > 0 || s.listed.len() > s.listings.len() { shell.every("covers", std.time.millis(16), Msg.Tick) }
+            if s.retry_ns != 0 { shell.at("retry", s.retry_ns, Msg.Tick) }
+            if !s.scans.is_empty() || s.picking || s.doing != "" { shell.every("news", std.time.millis(100), Msg.Tick) }
+        },
+        { _id, s, mut v => draw(s, mut v) },
+        { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) },
+    ) {
+        if runner.window(ui.app.MAIN) is .Some(window) {
+            state.window = ui.Size { w: window.w, h: window.h }
+            state.scale = window.scale
+        }
+        if !state.scans.is_empty() && state.scans[0] != progress.root {
+            progress = gamelord_player.shelves.Progress { root: state.scans[0].clone() }
+            state.jobs.push(.Scan { root: state.scans[0].clone() })
+        }
+        for job in state.jobs { let _ = jobs.send(job.clone()) }
+        state.jobs.clear()
+
+        let changed = state.unsaved
+        let heard = false
+        while news.try_recv() is .Ok(item) {
+            heard = true
+            if state.hear(mut progress, move item, paths) { changed = true }
+        }
+        if changed {
+            state.catalog = gamelord_player.catalog.gather(state.shelves, known, artwork)
+            state.refresh()
+        }
+        if state.unsaved {
+            state.unsaved = false
+            try { state.shelves.save(file)? } catch { std.sys.IoError { .. } => state.problem = "Your library couldn't be saved to $file. Is the disk full?" }
+        }
+        let now = runner.now_ns()
+        while cover_news.try_recv() is .Ok(item) {
+            heard = true
+            if state.hear_cover(move item, now) is .Some((id, picture)) {
+                let (w, h) = (picture.w, picture.h)
+                let _ = runner.with_window(ui.app.MAIN) { mut window =>
+                    let image = window.upload_image(picture.pixels.view_of(), w.to_u64(), h.to_u64())
+                    state.covers.insert(id.clone(), .Shown { image, w: w.to_f32(), h: h.to_f32() })
+                    state.uploaded.push(id)
+                }
+            }
+        }
+        for image in state.drop_covers() { let _ = runner.with_window(ui.app.MAIN) { mut window => window.release_image(image) } }
+        state.want_covers(now)
+        for job in state.cover_jobs { let _ = cover_jobs.send(job.clone()) }
+        state.cover_jobs.clear()
+        if heard || changed { runner.invalidate(ui.app.MAIN) }
+    }
+}
